@@ -403,6 +403,76 @@ if (resetYesBtn) resetYesBtn.addEventListener('click', () => {
 if (resetConfirmModal) resetConfirmModal.addEventListener('click', (e) => {
     if (e.target === resetConfirmModal) resetConfirmModal.classList.add('hide-element');
 });
+// --- delete account + data (Play requires an in-app deletion path) ---
+const deleteAccountBtn = document.getElementById('delete-account-btn');
+const deleteConfirmModal = document.getElementById('delete-confirm-modal');
+const deleteNoBtn = document.getElementById('delete-no-btn');
+const deleteYesBtn = document.getElementById('delete-yes-btn');
+
+if (deleteAccountBtn) deleteAccountBtn.addEventListener('click', () => {
+    playSound(clickSound);
+    if (deleteConfirmModal) deleteConfirmModal.classList.remove('hide-element');
+});
+if (deleteNoBtn) deleteNoBtn.addEventListener('click', () => {
+    playSound(clickSound);
+    if (deleteConfirmModal) deleteConfirmModal.classList.add('hide-element');
+});
+if (deleteConfirmModal) deleteConfirmModal.addEventListener('click', (e) => {
+    if (e.target === deleteConfirmModal) deleteConfirmModal.classList.add('hide-element');
+});
+if (deleteYesBtn) deleteYesBtn.addEventListener('click', () => {
+    playSound(clickSound);
+    if (deleteConfirmModal) deleteConfirmModal.classList.add('hide-element');
+    deleteAccountAndData();
+});
+
+// transient feedback on the delete button. ok: false=error, null=in-progress
+function showDeleteStatus(msg, ok) {
+    const btn = document.getElementById('delete-account-btn');
+    if (!btn) return;
+    btn.textContent = msg;
+    btn.disabled = (ok === null);
+    btn.style.color = ok === false ? 'var(--loss)' : 'var(--ink-mute)';
+    if (ok !== null) {
+        setTimeout(() => {
+            btn.textContent = 'Delete account and data';
+            btn.disabled = false;
+            btn.style.color = '';
+        }, 3200);
+    }
+}
+
+async function deleteAccountAndData() {
+    const user = auth.currentUser;
+    if (!user) { showDeleteStatus('signed out \u2014 nothing to delete', false); return; }
+
+    showDeleteStatus('deleting\u2026', null);
+
+    // drop the CP listener first: it fires a permission error the instant the
+    // node disappears and the auth user is gone.
+    db.ref(`users/${user.uid}/cp`).off();
+
+    try {
+        await db.ref(`users/${user.uid}`).remove();
+        try {
+            await user.delete();
+        } catch (err) {
+            // google demands a fresh sign-in before destructive account changes
+            if (err && err.code === 'auth/requires-recent-login') {
+                await user.reauthenticateWithPopup(new firebase.auth.GoogleAuthProvider());
+                await auth.currentUser.delete();
+            } else {
+                throw err;
+            }
+        }
+        localStorage.removeItem('atlas_offline_save');
+        totalUserCP = 0;
+        // onAuthStateChanged drops the player back to the sign-in screen
+    } catch (err) {
+        console.warn('[engine] account deletion failed:', err);
+        showDeleteStatus('\u26A0 deletion failed \u2014 try again', false);
+    }
+}
 
 if (leaveGameBtn) {
     leaveGameBtn.addEventListener('click', () => {
@@ -919,7 +989,10 @@ btnOffline.addEventListener('click', () => {
     if (typeof playerInput !== 'undefined') playerInput.value = '';
     
     // meta enrichment is optional and online-only; never let it block the start
-    const metaPromise = navigator.onLine
+   // meta enrichment is optional and online-only; never let it block the start.
+    // it only feeds the category filters, so general mode skips the download.
+    const needsMeta = currentCategory !== 'general';
+    const metaPromise = (needsMeta && navigator.onLine)
         ? Promise.race([
             db.ref('player_meta').once('value').then(s => (s && s.val()) || {}),
             new Promise(res => setTimeout(() => res({}), 8000))
@@ -980,23 +1053,27 @@ btnOffline.addEventListener('click', () => {
 // loads the ~18k player catalog. tries firebase when online (bounded by a
 // timeout), and falls back to the service-worker-cached cricket_atlas.json so
 // "play offline" works with no connection at all.
+// loads the ~19k player catalog. the bundled json is served by github pages and
+// cached by the service worker — no realtime-database egress, no cold-start wait.
+// firebase is kept only as a fallback if the file is missing or corrupt.
 async function loadPlayersData() {
-    if (navigator.onLine) {
-        try {
-            const snap = await Promise.race([
-                db.ref('players').once('value'),
-                new Promise((_, rej) => setTimeout(() => rej(new Error('firebase players timed out')), 8000))
-            ]);
-            const val = snap && snap.val();
-            if (val) return val;
-            console.warn('[engine] firebase players empty; falling back to local json');
-        } catch (e) {
-            console.warn('[engine] firebase players unavailable; falling back to local json:', e);
-        }
+    try {
+        const resp = await fetch('./cricket_atlas.json');
+        if (resp.ok) return await resp.json();
+        console.warn('[engine] local catalog fetch failed:', resp.status);
+    } catch (e) {
+        console.warn('[engine] local catalog unavailable, trying firebase:', e);
     }
-    const resp = await fetch('./cricket_atlas.json');
-    if (!resp.ok) throw new Error('local catalog fetch failed: ' + resp.status);
-    return await resp.json();
+
+    if (navigator.onLine) {
+        const snap = await Promise.race([
+            db.ref('players').once('value'),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('firebase players timed out')), 8000))
+        ]);
+        const val = snap && snap.val();
+        if (val) return val;
+    }
+    throw new Error('no player catalog available');
 }
 
 // caches the raw catalog fetch so the first "Play offline" doesn't wait on it.
@@ -1065,15 +1142,11 @@ function metaMatchesCategory(meta, cat) {
 function cachePlayerMeta(identifier, demo, era) {
     if (!identifier || !currentUser) return;
     try {
-        // security update: push to a server-side queue instead of direct client write
-        db.ref('meta_queue').push({
-            identifier: identifier,
-            intl: demo.isIntl === true,
-            women: demo.isWomen === true,
-            era: (era != null) ? era : null,
-            uid: currentUser.uid,
-            timestamp: firebase.database.ServerValue.TIMESTAMP
-        });
+        const payload = { intl: demo.isIntl === true, women: demo.isWomen === true };
+        if (era != null) payload.era = era;
+        // write-once per player: db rules reject overwrites, so a rejection here
+        // just means someone else already classified this cricketer.
+        db.ref(`player_meta/${identifier}`).set(payload).catch(() => {});
     } catch (e) {
         console.warn('[engine] player_meta cache failed:', e);
     }
