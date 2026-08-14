@@ -33,7 +33,6 @@
          calls are served as AdMob ads via the two slots declared below.
          NOTE: remove data-adbreak-test="on" for the production release. -->
     <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-2035524382353942"
-        data-adbreak-test="on"
         data-admob-interstitial-slot="ca-app-pub-2035524382353942/7450754765"
         data-admob-rewarded-slot="ca-app-pub-2035524382353942/2293916996"
         crossorigin="anonymous"></script>
@@ -143,7 +142,9 @@
                         <p>
                             <a href="./privacy.html">Privacy Policy</a>
                             &nbsp;·&nbsp;
-                            Contact: <a href="mailto:[walkingarbage1.0@gmail.com]">[walkingarbage1.0@gmail.com]</a>
+                            <a href="./delete-account.html">Delete your account</a>
+                            &nbsp;·&nbsp;
+                            Contact: <a href="mailto:walkingarbage1.0@gmail.com">walkingarbage1.0@gmail.com</a>
                         </p>
                         <p class="copyright">© 2026 Cricket Atlas. All rights reserved.</p>
                     </footer>
@@ -251,6 +252,7 @@
                                     <span>Easy · General</span> Standard name chain. Initials accepted.
                                 </p>
                                 <button id="reset-career-btn" class="btn reset-career-btn">Reset career progress</button>
+                                <button id="delete-account-btn" class="btn reset-career-btn">Delete account and data</button>
                             </div>
                         </div>
                     </div>
@@ -368,6 +370,18 @@
             <div class="modal-row">
                 <button id="reset-no-btn" class="btn btn-ghost">Cancel</button>
                 <button id="reset-yes-btn" class="btn btn-danger">Reset</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- delete account confirm modal -->
+    <div id="delete-confirm-modal" class="modal-overlay hide-element">
+        <div class="modal-box">
+            <h3 class="modal-title">Delete account?</h3>
+            <p class="modal-text">This permanently deletes your account and every bit of career progress — CP, rank and unlocked categories. It can't be undone, and you'll be signed out.</p>
+            <div class="modal-row">
+                <button id="delete-no-btn" class="btn btn-ghost">Cancel</button>
+                <button id="delete-yes-btn" class="btn btn-danger">Delete</button>
             </div>
         </div>
     </div>
