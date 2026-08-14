@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Delete your account — Cricket Atlas</title>
+    <meta name="description" content="Delete your Cricket Atlas account and all saved career data, or request deletion by email.">
+    <meta name="theme-color" content="#f3ebda">
+    <link rel="canonical" href="https://arkapyd.github.io/cricatlas/delete-account.html">
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Anton&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+    <script src="https://www.gstatic.com/firebasejs/10.10.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.10.0/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.10.0/firebase-database-compat.js"></script>
+
+    <style>
+        :root {
+            --bg: #f3ebda;
+            --card: #fdfaf2;
+            --ink: #1b1a18;
+            --mute: #6d675c;
+            --accent: #9c1f28;
+            --line: rgba(27, 26, 24, .12);
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            background: var(--bg);
+            color: var(--ink);
+            font-family: 'Outfit', system-ui, sans-serif;
+            font-size: 16px;
+            line-height: 1.6;
+            padding: 32px 20px 64px;
+        }
+        .wrap { max-width: 640px; margin: 0 auto; }
+        .mark {
+            font-family: 'Anton', Impact, sans-serif;
+            font-size: 13px;
+            letter-spacing: .22em;
+            color: var(--accent);
+            text-transform: uppercase;
+        }
+        h1 {
+            font-family: 'Anton', Impact, sans-serif;
+            font-size: clamp(32px, 8vw, 46px);
+            line-height: 1;
+            margin: 8px 0 20px;
+            text-transform: uppercase;
+        }
+        h2 {
+            font-family: 'Anton', Impact, sans-serif;
+            font-size: 20px;
+            text-transform: uppercase;
+            letter-spacing: .04em;
+            margin: 32px 0 10px;
+        }
+        p { margin: 0 0 14px; }
+        ul { margin: 0 0 14px; padding-left: 20px; }
+        li { margin-bottom: 6px; }
+        a { color: var(--accent); }
+        .card {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 14px;
+            padding: 22px;
+            margin: 24px 0;
+        }
+        .btn {
+            font-family: 'Outfit', sans-serif;
+            font-size: 16px;
+            font-weight: 700;
+            border-radius: 10px;
+            padding: 14px 18px;
+            width: 100%;
+            border: 1px solid var(--accent);
+            background: var(--accent);
+            color: #fdfaf2;
+            cursor: pointer;
+        }
+        .btn:disabled { opacity: .5; cursor: not-allowed; }
+        .btn.ghost { background: transparent; color: var(--accent); }
+        .btn:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+        .who { font-weight: 600; margin-bottom: 14px; }
+        .who span { color: var(--mute); font-weight: 400; }
+        .check { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 16px; font-size: 15px; }
+        .check input { margin-top: 5px; width: 18px; height: 18px; accent-color: var(--accent); }
+        .status { margin-top: 14px; font-size: 15px; min-height: 22px; }
+        .status.err { color: var(--accent); font-weight: 600; }
+        .status.ok { color: #1f6b3a; font-weight: 600; }
+        .hide { display: none; }
+        footer { border-top: 1px solid var(--line); margin-top: 40px; padding-top: 18px; font-size: 14px; color: var(--mute); }
+    </style>
+</head>
+<body>
+<div class="wrap">
+    <div class="mark">Cricket Atlas</div>
+    <h1>Delete your account</h1>
+
+    <p>You can delete your Cricket Atlas account and everything stored with it, either here in your browser or by email. Deletion is permanent.</p>
+
+    <h2>What gets deleted</h2>
+    <ul>
+        <li>Your Cricket Atlas account, created when you signed in with Google.</li>
+        <li>Your Career Points, rank and unlocked categories.</li>
+        <li>Any saved game in progress on this device.</li>
+    </ul>
+
+    <h2>What stays</h2>
+    <ul>
+        <li>Anonymous cricketer classifications (whether a player is international or domestic) that the game caches to stay fast. These are not linked to you.</li>
+        <li>Records Google keeps for advertising and fraud prevention under its own policies. Manage those at <a href="https://myadcenter.google.com/">My Ad Center</a>.</li>
+    </ul>
+
+    <div class="card">
+        <div id="signed-out">
+            <p>Sign in with the Google account you use for Cricket Atlas to delete it now.</p>
+            <button id="signin" class="btn ghost">Sign in with Google</button>
+        </div>
+
+        <div id="signed-in" class="hide">
+            <div class="who">Signed in as <span id="email"></span></div>
+            <label class="check">
+                <input type="checkbox" id="ack">
+                <span>I understand my account and all career progress will be permanently deleted.</span>
+            </label>
+            <button id="delete" class="btn" disabled>Delete my account</button>
+            <button id="signout" class="btn ghost" style="margin-top:10px;">Sign out instead</button>
+        </div>
+
+        <div id="done" class="hide">
+            <p class="status ok">Your account and career data have been deleted.</p>
+            <p>You can start again any time by signing in at <a href="./">Cricket Atlas</a>.</p>
+        </div>
+
+        <div id="status" class="status" role="status" aria-live="polite"></div>
+    </div>
+
+    <h2>Prefer to ask us?</h2>
+    <p>Email <a href="mailto:walkingarbage1.0@gmail.com?subject=Cricket%20Atlas%20account%20deletion">walkingarbage1.0@gmail.com</a> from the address on your Google account, with the subject "Cricket Atlas account deletion". Requests are completed within 30 days.</p>
+
+    <footer>
+        <a href="./">Cricket Atlas</a> &nbsp;·&nbsp; <a href="./privacy.html">Privacy policy</a>
+    </footer>
+</div>
+
+<script>
+const firebaseConfig = {
+    apiKey: "AIzaSyDW0Byc-pyqmjrfzVy9ZRrjjuQ6Oa4SDmk",
+    authDomain: "cricatlas.firebaseapp.com",
+    databaseURL: "https://cricatlas-default-rtdb.asia-southeast1.firebasedatabase.app/",
+    projectId: "cricatlas",
+    storageBucket: "cricatlas.firebasestorage.app",
+    messagingSenderId: "858714427166",
+    appId: "1:858714427166:web:deac448d834d22bafa430f",
+    measurementId: "G-ZS4RDHBNMT"
+};
+firebase.initializeApp(firebaseConfig);
+const auth = firebase.auth();
+const db = firebase.database();
+
+const $ = id => document.getElementById(id);
+const setStatus = (msg, kind) => {
+    $('status').textContent = msg || '';
+    $('status').className = 'status' + (kind ? ' ' + kind : '');
+};
+
+let deleted = false;
+
+auth.onAuthStateChanged(user => {
+    if (deleted) return;
+    $('signed-out').classList.toggle('hide', !!user);
+    $('signed-in').classList.toggle('hide', !user);
+    if (user) $('email').textContent = user.email || user.displayName || 'your Google account';
+});
+
+$('signin').addEventListener('click', () => {
+    setStatus('');
+    auth.signInWithPopup(new firebase.auth.GoogleAuthProvider())
+        .catch(err => setStatus('Sign-in did not complete: ' + (err.code || err.message), 'err'));
+});
+
+$('signout').addEventListener('click', () => { setStatus(''); auth.signOut(); });
+
+$('ack').addEventListener('change', e => { $('delete').disabled = !e.target.checked; });
+
+$('delete').addEventListener('click', async () => {
+    const user = auth.currentUser;
+    if (!user) { setStatus('Sign in first.', 'err'); return; }
+
+    $('delete').disabled = true;
+    setStatus('Deleting…');
+
+    try {
+        await db.ref('users/' + user.uid).remove();
+        try {
+            await user.delete();
+        } catch (err) {
+            // Google requires a fresh sign-in before destructive account changes.
+            if (err && err.code === 'auth/requires-recent-login') {
+                setStatus('Confirm it is you — a Google window will open.');
+                await user.reauthenticateWithPopup(new firebase.auth.GoogleAuthProvider());
+                await auth.currentUser.delete();
+            } else {
+                throw err;
+            }
+        }
+        deleted = true;
+        try { localStorage.removeItem('atlas_offline_save'); } catch (e) {}
+        $('signed-in').classList.add('hide');
+        $('signed-out').classList.add('hide');
+        $('done').classList.remove('hide');
+        setStatus('');
+    } catch (err) {
+        console.warn('deletion failed', err);
+        $('delete').disabled = false;
+        setStatus('Deletion did not finish (' + (err.code || err.message) + '). Try again, or email us and we will do it for you.', 'err');
+    }
+});
+</script>
+</body>
+</html>
