@@ -1717,7 +1717,6 @@ async function punishLogic(reason) {
         lives--;
         updateLivesDisplay();
         if (lives <= 0) {
-            statusBox.textContent = "OVER"; statusBox.style.color = "var(--loss)";
             setSystemMessage(`// ${reason} out of lives.`, true);
             triggerGameOver(false, null);
         } else {
