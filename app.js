@@ -1,8 +1,15 @@
+// ===================== CRICKET ATLAS · app.js =====================
+// Solo play against the engine, plus online play against real people.
+//
+// Online play has no game server. Each player's browser verifies its own moves
+// against Wikipedia, and database.rules.json referees everything a database can
+// check: whose turn it is, the chain letter, repeats, lives, timeouts, results.
+
 if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(err => console.log('service worker failed', err));
 }
 
-// audio setup
+// ===================== AUDIO =====================
 const clickSound = new Audio('audio/ui_click.mp3');
 const correctSound = new Audio('audio/bat_hit.mp3');
 const wrongSound = new Audio('audio/crowd_groan.mp3');
@@ -29,19 +36,10 @@ function playSound(audioElement) {
     audioElement.play().catch(err => console.log('audio playback blocked until user interaction', err));
 }
 
-function muteGameAudio() {
-    clickSound.muted = true;
-    correctSound.muted = true;
-    wrongSound.muted = true;
-}
+function muteGameAudio() { [clickSound, correctSound, wrongSound].forEach(a => { a.muted = true; }); }
+function unmuteGameAudio() { [clickSound, correctSound, wrongSound].forEach(a => { a.muted = false; }); }
 
-function unmuteGameAudio() {
-    clickSound.muted = false;
-    correctSound.muted = false;
-    wrongSound.muted = false;
-}
-
-// update with your actual firebase keys
+// ===================== FIREBASE =====================
 const firebaseConfig = {
     apiKey: "AIzaSyDW0Byc-pyqmjrfzVy9ZRrjjuQ6Oa4SDmk",
     authDomain: "cricatlas.firebaseapp.com",
@@ -56,20 +54,26 @@ const firebaseConfig = {
 firebase.initializeApp(firebaseConfig);
 const auth = firebase.auth();
 const db = firebase.database();
+const TS = firebase.database.ServerValue.TIMESTAMP;
 
-// monetization state
+// estimate of the server clock, so both players' turn clocks agree
+let serverOffset = 0;
+db.ref('.info/serverTimeOffset').on('value', s => { serverOffset = s.val() || 0; });
+function serverNow() { return Date.now() + serverOffset; }
+
+// ===================== MONETIZATION =====================
 let gamesCompleted = 0;
 let rewardedAdsUsed = 0;
 const MAX_REWARDS = 3;
 
-// ad initialization fallback
-window.adBreak = window.adBreak || function(o) { 
+window.adBreak = window.adBreak || function (o) {
     console.log("ad api not found or blocked. skipping ad logic.");
     if (o.adViewed) o.adViewed();
     if (o.afterAd) o.afterAd();
 };
 
-// shared state
+// ===================== STATE =====================
+// solo + shared
 let isMultiplayer = false;
 let currentLetter = '';
 let usedPlayers = new Set();
@@ -78,59 +82,69 @@ let score = 0;
 let turnTimer = null;
 let timeLeft = 60;
 
-// offline state
-let playersCatalog = []; 
+let playersCatalog = [];
 let currentMode = 'easy';
 let currentCategory = 'general';
 
-// online / auth state
+// account
 let currentUser = null;
-let currentGameId = null;
-let gameRef = null;
-let isMyTurn = false;
 let totalUserCP = 0;
+let cpRef = null;
 
-// pwa install prompt helper
-let deferredPrompt;
+// online
+const TURN_MS = 60000;           // each turn's clock
+const CLAIM_AFTER_MS = 75000;    // must equal the 75000 in database.rules.json
+const LOBBY_TTL_MS = 60000;      // a ranked lobby entry older than this is ignored
+const LOBBY_REFRESH_MS = 40000;  // a waiting host re-posts itself this often
+const ROOM_TTL_MS = 3600000;     // must equal the 3600000 in database.rules.json
 
-// ui elements
+function blankMatch() {
+    return {
+        gameId: null, ref: null, onValue: null, state: null,
+        me: null, opp: null,
+        rendered: 0, seenEventAt: 0,
+        clockKey: '', clockTimer: null,
+        submitting: false, reporting: false, finished: false
+    };
+}
+const mp = blankMatch();
+let hosting = null;     // a match we created and are waiting in
+let lobbyBusy = false;
+
+let deferredPrompt;     // pwa install prompt
+let messageResetTimer = null;
+
+// ===================== UI ELEMENTS =====================
 const authView = document.getElementById('auth-view');
 const welcomeView = document.getElementById('welcome-view');
 const lobbyView = document.getElementById('lobby-view');
 const gameView = document.getElementById('game-view');
 
 const mainMenu = document.getElementById('main-menu');
-const offlineSetup = document.getElementById('offline-setup');
 
 const btnOffline = document.getElementById('btn-offline');
 const btnOnline = document.getElementById('btn-online');
-const btnBackMain = document.getElementById('back-to-main-btn');
 const btnBackLobby = document.getElementById('back-from-lobby-btn');
 const btnReturnMain = document.getElementById('btn-return-main');
 const installAppBtn = document.getElementById('install-app-btn');
 
-// ad elements
 const reviveContainer = document.getElementById('revive-container');
 const revivesLeftEl = document.getElementById('revives-left');
 const rewardAdBtn = document.getElementById('reward-ad-btn');
 const declineReviveBtn = document.getElementById('decline-revive-btn');
 
-// private room hooks
 const btnCreatePrivate = document.getElementById('btn-create-private');
 const btnJoinPrivate = document.getElementById('btn-join-private');
 const privateCodeInput = document.getElementById('private-code-input');
 const privateCodeDisplay = document.getElementById('private-code-display');
+const privateDesc = document.getElementById('private-desc');
 
-// leave game modal elements
-const leaveGameBtn = document.getElementById('leave-game-btn');
 const leaveConfirmModal = document.getElementById('leave-confirm-modal');
 const leaveYesBtn = document.getElementById('leave-yes-btn');
 const leaveNoBtn = document.getElementById('leave-no-btn');
 
 const diffTabs = document.querySelectorAll('.diff-btn');
 const catTabs = document.querySelectorAll('.cat-btn');
-const modeHelpText = document.getElementById('mode-help-text');
-const startOfflineBtn = document.getElementById('start-offline-btn');
 
 const loginBtn = document.getElementById('google-login-btn');
 const logoutBtn = document.getElementById('logout-btn');
@@ -154,6 +168,7 @@ const messageEl = document.getElementById('message');
 const chainList = document.getElementById('chain-list');
 const scoreEl = document.getElementById('score');
 
+// ===================== MODES & HELP TEXT =====================
 const difficultyDesc = {
     easy: "standard name chain. initials are accepted.",
     medium: "strict first names required. initials blocked.",
@@ -168,37 +183,19 @@ const categoryDesc = {
     women: "restricted to female cricketers."
 };
 
+const CATEGORY_LABELS = { general: 'General', intl: 'International', domestic: 'Domestic', men: 'Men', women: 'Women' };
+
 function updateHelpText() {
-    let helpBox = document.getElementById('mode-help-text');
-    
-    if (!helpBox) {
-        const allDivs = document.querySelectorAll('div');
-        for (const d of allDivs) {
-            if (d.textContent.includes('easy (general):')) {
-                helpBox = d;
-                helpBox.id = 'mode-help-text';
-                break;
-            }
-        }
-    }
-
-    if (!helpBox) {
-        console.error("error: could not locate the help text box in the html.");
-        return;
-    }
-
-    const safeMode = (currentMode || 'easy').toLowerCase().trim();
-    const safeCat = (currentCategory || 'general').toLowerCase().replace(' only', '').trim();
-
-    const dText = difficultyDesc[safeMode] || difficultyDesc['easy'];
-    const cText = categoryDesc[safeCat] || categoryDesc['general'];
-    
+    const helpBox = document.getElementById('mode-help-text');
+    if (!helpBox) return;
+    const mode = difficultyDesc[currentMode] ? currentMode : 'easy';
+    const cat = categoryDesc[currentCategory] ? currentCategory : 'general';
     helpBox.style.opacity = '0';
-    
     setTimeout(() => {
-        helpBox.innerHTML = `<span style="color: var(--accent); font-weight: bold;">${safeMode} (${safeCat}):</span> ${dText} ${cText}`;
+        helpBox.innerHTML = `<span style="color: var(--accent); font-weight: bold;">${mode} (${cat}):</span> ${difficultyDesc[mode]} ${categoryDesc[cat]}`;
         helpBox.style.opacity = '1';
     }, 150);
+    updatePrivateDesc();
 }
 
 function bindFastTap(element, callback) {
@@ -214,30 +211,50 @@ function bindFastTap(element, callback) {
     });
 }
 
+function myFirstName() {
+    const full = (currentUser && currentUser.displayName) || 'player';
+    return (full.trim().split(/\s+/)[0] || 'player').slice(0, 40);
+}
+
+function escapeHtml(s) {
+    return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function hearts(n) {
+    const k = Math.max(0, Math.min(3, n || 0));
+    return '♥'.repeat(k) + '♡'.repeat(3 - k);
+}
+
+// ===================== AUTH =====================
 auth.onAuthStateChanged(user => {
+    if (cpRef) { cpRef.off(); cpRef = null; }
+
     if (user) {
         currentUser = user;
-        const firstName = user.displayName.split(' ')[0];
+        const firstName = myFirstName();
         playerNameDisplay.textContent = firstName;
         lobbyPlayerName.textContent = firstName;
-        
-        db.ref(`users/${user.uid}/cp`).on('value', snap => {
+
+        cpRef = db.ref(`users/${user.uid}/cp`);
+        cpRef.on('value', snap => {
             totalUserCP = snap.val() || 0;
             userCpDisplay.textContent = `${parseFloat(totalUserCP).toFixed(1)} CP`;
             updateCareerDisplay(totalUserCP);
             applyModeLocks(totalUserCP);
-        });
+        }, err => console.warn('[engine] cp listener closed:', err));
 
         authView.style.display = 'none';
         welcomeView.style.display = 'block';
         preloadCatalog();
     } else {
+        leaveOnlineQuietly();
         currentUser = null;
         welcomeView.style.display = 'none';
         lobbyView.style.display = 'none';
         gameView.style.display = 'none';
         authView.style.display = 'flex';
-        if (gameRef) gameRef.off();
     }
 });
 
@@ -263,49 +280,35 @@ if (installAppBtn) {
         if (deferredPrompt) {
             deferredPrompt.prompt();
             const { outcome } = await deferredPrompt.userChoice;
-            if (outcome === 'accepted') {
-                installAppBtn.classList.add('hide-element');
-            }
+            if (outcome === 'accepted') installAppBtn.classList.add('hide-element');
             deferredPrompt = null;
         }
     });
 }
 
-// Online multiplayer depends on Cloud Functions that drain moves_queue. Until
-// those are deployed, gate it behind a "coming soon" notice so it never enters a
-// dead lobby. Flip ONLINE_ENABLED to true once the backend is live.
-const ONLINE_ENABLED = false;
+// ===================== NAVIGATION =====================
 btnOnline.addEventListener('click', () => {
     playSound(clickSound);
-    if (!ONLINE_ENABLED) {
-        const sub = btnOnline.querySelector('.btn-play-sub');
-        if (sub) {
-            const original = sub.textContent;
-            sub.textContent = 'coming in a future update — solo play is live';
-            setTimeout(() => { sub.textContent = original; }, 2600);
-        }
-        return;
-    }
+    if (!currentUser) return;
     isMultiplayer = true;
     welcomeView.style.display = 'none';
     lobbyView.style.display = 'flex';
+    resetLobbyUi();
+    ensurePlayersCatalog();
 });
 
 function returnToMainMenu() {
     const wasInGame = gameView.style.display === 'flex' || gameView.style.display === 'block';
-    
+
     const executeReturn = () => {
+        leaveOnlineQuietly();
         isMultiplayer = false;
         lobbyView.style.display = 'none';
         gameView.style.display = 'none';
         welcomeView.style.display = 'block';
         mainMenu.style.display = 'block';
         stopTimer();
-        if (gameRef) gameRef.off();
-        if (privateCodeDisplay) privateCodeDisplay.classList.add('hide-element');
-        findMatchBtn.disabled = false;
-        findMatchBtn.textContent = 'FIND MATCH';
-        lobbyStatus.textContent = 'ready to enter the arena';
+        resetLobbyUi();
     };
 
     if (wasInGame) {
@@ -314,41 +317,37 @@ function returnToMainMenu() {
             window.adBreak({
                 type: 'next',
                 name: 'interstitial_ad',
-                beforeAd: () => { 
+                beforeAd: () => {
                     muteGameAudio();
-                    stopTimer(); 
+                    stopTimer();
                 },
-                afterAd: () => { 
+                afterAd: () => {
                     unmuteGameAudio();
-                    executeReturn(); 
+                    executeReturn();
                 }
             });
             return;
         }
     }
-    
+
     executeReturn();
 }
 
-btnBackMain.addEventListener('click', () => { playSound(clickSound); returnToMainMenu(); });
 btnBackLobby.addEventListener('click', () => { playSound(clickSound); returnToMainMenu(); });
 btnReturnMain.addEventListener('click', () => { playSound(clickSound); returnToMainMenu(); });
 
 diffTabs.forEach(tab => tab.addEventListener('click', (e) => {
     playSound(clickSound);
-    diffTabs.forEach(t => t.classList.remove('active')); 
+    diffTabs.forEach(t => t.classList.remove('active'));
     e.currentTarget.classList.add('active');
-    
-    let val = e.currentTarget.getAttribute('data-mode');
-    if (!val) val = e.currentTarget.textContent;
-    currentMode = val.toLowerCase().trim(); 
-    
+    const val = e.currentTarget.getAttribute('data-mode') || e.currentTarget.textContent;
+    currentMode = val.toLowerCase().trim();
     updateHelpText();
 }));
 
 catTabs.forEach(tab => tab.addEventListener('click', (e) => {
     const btn = e.currentTarget;
-    const cat = (btn.getAttribute('data-category') || btn.textContent).toLowerCase().replace(' only', '').trim();
+    const cat = (btn.getAttribute('data-category') || 'general').toLowerCase().trim();
 
     if (btn.classList.contains('locked') || !isModeUnlocked(cat, totalUserCP)) {
         playSound(wrongSound);
@@ -357,13 +356,13 @@ catTabs.forEach(tab => tab.addEventListener('click', (e) => {
     }
 
     playSound(clickSound);
-    catTabs.forEach(t => t.classList.remove('active')); 
+    catTabs.forEach(t => t.classList.remove('active'));
     btn.classList.add('active');
-    currentCategory = cat; 
+    currentCategory = cat;
     updateHelpText();
 }));
 
-// --- career-path modal (tap the career card to see the full ladder) ---
+// ===================== CAREER MODAL =====================
 const careerCard = document.querySelector('.career');
 const careerModal = document.getElementById('career-modal');
 const careerModalClose = document.getElementById('career-modal-close');
@@ -381,7 +380,7 @@ if (careerCard) careerCard.addEventListener('click', openCareerModal);
 if (careerModalClose) careerModalClose.addEventListener('click', closeCareerModal);
 if (careerModal) careerModal.addEventListener('click', (e) => { if (e.target === careerModal) closeCareerModal(); });
 
-// --- reset career progress (with confirmation) ---
+// ===================== RESET CAREER =====================
 const resetCareerBtn = document.getElementById('reset-career-btn');
 const resetConfirmModal = document.getElementById('reset-confirm-modal');
 const resetNoBtn = document.getElementById('reset-no-btn');
@@ -403,7 +402,8 @@ if (resetYesBtn) resetYesBtn.addEventListener('click', () => {
 if (resetConfirmModal) resetConfirmModal.addEventListener('click', (e) => {
     if (e.target === resetConfirmModal) resetConfirmModal.classList.add('hide-element');
 });
-// --- delete account + data (Play requires an in-app deletion path) ---
+
+// ===================== DELETE ACCOUNT =====================
 const deleteAccountBtn = document.getElementById('delete-account-btn');
 const deleteConfirmModal = document.getElementById('delete-confirm-modal');
 const deleteNoBtn = document.getElementById('delete-no-btn');
@@ -426,33 +426,54 @@ if (deleteYesBtn) deleteYesBtn.addEventListener('click', () => {
     deleteAccountAndData();
 });
 
-// transient feedback on the delete button. ok: false=error, null=in-progress
 function showDeleteStatus(msg, ok) {
-    const btn = document.getElementById('delete-account-btn');
-    if (!btn) return;
-    btn.textContent = msg;
-    btn.disabled = (ok === null);
-    btn.style.color = ok === false ? 'var(--loss)' : 'var(--ink-mute)';
+    if (!deleteAccountBtn) return;
+    deleteAccountBtn.textContent = msg;
+    deleteAccountBtn.disabled = (ok === null);
+    deleteAccountBtn.style.color = ok === false ? 'var(--loss)' : 'var(--ink-mute)';
     if (ok !== null) {
         setTimeout(() => {
-            btn.textContent = 'Delete account and data';
-            btn.disabled = false;
-            btn.style.color = '';
+            deleteAccountBtn.textContent = 'Delete account and data';
+            deleteAccountBtn.disabled = false;
+            deleteAccountBtn.style.color = '';
         }, 3200);
     }
 }
 
+// removes every match you played: concedes any left open, then deletes them
+async function removeMyMatchRecords(uid) {
+    let ids = [];
+    try {
+        const snap = await db.ref(`users/${uid}/games`).once('value');
+        ids = Object.keys(snap.val() || {});
+    } catch (e) { return; }
+
+    await Promise.all(ids.map(async id => {
+        const ref = db.ref(`games/${id}`);
+        try {
+            const snap = await ref.once('value');
+            const g = snap.val();
+            if (!g) return;
+            if ((g.status === 'playing' || g.status === 'revive') && g.p1 && g.p2) {
+                const opp = g.p1.uid === uid ? g.p2.uid : g.p1.uid;
+                await ref.update({ status: 'finished', winner: opp, endReason: 'forfeit' });
+            }
+            await ref.remove();
+        } catch (e) { /* already gone, or not removable */ }
+    }));
+}
+
 async function deleteAccountAndData() {
     const user = auth.currentUser;
-    if (!user) { showDeleteStatus('signed out \u2014 nothing to delete', false); return; }
+    if (!user) { showDeleteStatus('signed out — nothing to delete', false); return; }
 
-    showDeleteStatus('deleting\u2026', null);
-
-    // drop the CP listener first: it fires a permission error the instant the
-    // node disappears and the auth user is gone.
-    db.ref(`users/${user.uid}/cp`).off();
+    showDeleteStatus('deleting…', null);
+    leaveOnlineQuietly();
+    // drop the CP listener first: it errors the moment the node and user are gone
+    if (cpRef) { cpRef.off(); cpRef = null; }
 
     try {
+        await removeMyMatchRecords(user.uid);
         await db.ref(`users/${user.uid}`).remove();
         try {
             await user.delete();
@@ -470,47 +491,31 @@ async function deleteAccountAndData() {
         // onAuthStateChanged drops the player back to the sign-in screen
     } catch (err) {
         console.warn('[engine] account deletion failed:', err);
-        showDeleteStatus('\u26A0 deletion failed \u2014 try again', false);
+        showDeleteStatus('⚠ deletion failed — try again', false);
     }
 }
 
-if (leaveGameBtn) {
-    leaveGameBtn.addEventListener('click', () => {
-        playSound(clickSound);
-        leaveConfirmModal.classList.remove('hide-element');
-    });
-}
+// ===================== LEAVE / FORFEIT (online) =====================
+if (leaveNoBtn) leaveNoBtn.addEventListener('click', () => {
+    playSound(clickSound);
+    leaveConfirmModal.classList.add('hide-element');
+});
+if (leaveYesBtn) leaveYesBtn.addEventListener('click', async () => {
+    playSound(clickSound);
+    leaveConfirmModal.classList.add('hide-element');
+    if (isMultiplayer) {
+        await mpConcede('forfeit');
+        returnToMainMenu();
+    }
+});
+if (leaveConfirmModal) leaveConfirmModal.addEventListener('click', (e) => {
+    if (e.target === leaveConfirmModal) leaveConfirmModal.classList.add('hide-element');
+});
 
-if (leaveNoBtn) {
-    leaveNoBtn.addEventListener('click', () => {
-        playSound(clickSound);
-        leaveConfirmModal.classList.add('hide-element');
-    });
-}
-
-if (leaveYesBtn) {
-    leaveYesBtn.addEventListener('click', async () => {
-        playSound(clickSound);
-        leaveConfirmModal.classList.add('hide-element');
-        if (isMultiplayer) {
-            // security update: push forfeit intent to server queue
-            db.ref(`games/${currentGameId}/moves_queue`).push({
-                action: 'forfeit',
-                uid: currentUser.uid,
-                timestamp: firebase.database.ServerValue.TIMESTAMP
-            });
-        } else {
-            lives = 0;
-            updateLivesDisplay();
-            setSystemMessage(`you forfeited the game.`, true);
-            triggerGameOver(false, null);
-        }
-    });
-}
-
+// ===================== CAREER POINTS =====================
 async function awardCP(extract, demo) {
     if (!currentUser) return 0;
-    
+
     let baseCp = 1;
     if (!demo.isIntl) {
         baseCp = demo.isWomen ? 4 : 3;
@@ -523,12 +528,14 @@ async function awardCP(extract, demo) {
     else if (activeStart < 2000) multiplier = 1.3;
     else if (activeStart <= 2010) multiplier = 1.1;
 
-    const earnedCP = parseFloat((baseCp * multiplier).toFixed(1));
-    
-    // security update: client no longer directly transacts cp. 
-    // cloud functions handle authoritative cp distribution on the backend.
-    
-    return earnedCP;
+    return parseFloat((baseCp * multiplier).toFixed(1));
+}
+
+// db rules cap each write at one move's worth, so CP is added move by move
+function addCareerPoints(cp) {
+    if (!currentUser || !(cp > 0)) return;
+    db.ref(`users/${currentUser.uid}/cp`).transaction(cur => (cur || 0) + cp)
+        .catch(e => console.warn('[engine] cp write failed:', e));
 }
 
 function saveOfflineState() {
@@ -548,38 +555,7 @@ function saveOfflineState() {
     localStorage.setItem('atlas_offline_save', JSON.stringify(state));
 }
 
-function loadOfflineState() {
-    const saved = localStorage.getItem('atlas_offline_save');
-    if (!saved) return false;
-    
-    try {
-        const state = JSON.parse(saved);
-        score = state.score;
-        lives = state.lives;
-        currentLetter = state.currentLetter;
-        usedPlayers = new Set(state.usedPlayers);
-        currentMode = state.currentMode;
-        currentCategory = state.currentCategory;
-        chainList.innerHTML = state.chainHtml;
-        
-        scoreEl.textContent = score;
-        updateLivesDisplay();
-        statusBox.textContent = currentLetter.toUpperCase();
-        
-        diffTabs.forEach(t => {
-            t.classList.toggle('active', t.getAttribute('data-mode') === currentMode);
-        });
-        catTabs.forEach(t => {
-            t.classList.toggle('active', t.getAttribute('data-category') === currentCategory);
-        });
-        updateHelpText();
-
-        return true;
-    } catch (e) {
-        return false;
-    }
-}
-
+// ===================== SOLO TIMER =====================
 function startTimer() {
     clearInterval(turnTimer);
     timeLeft = 60;
@@ -590,7 +566,7 @@ function startTimer() {
         timeLeft--;
         timerDisplay.textContent = timeLeft;
         if (timeLeft <= 10) timerDisplay.classList.add('timer-danger');
-        
+
         if (timeLeft <= 0) {
             clearInterval(turnTimer);
             handleTimeout();
@@ -622,36 +598,30 @@ function resumeTimer() {
     }, 1000);
 }
 
-function triggerGameOver(isMultiplayerDefeat = false, oppUid = null) {
+// ===================== SOLO GAME OVER & REVIVE =====================
+function triggerGameOver() {
     stopTimer();
     playInputGroup.classList.add('hide-element');
     gameOverPanel.classList.remove('hide-element');
+    btnReturnMain.classList.remove('hide-element');
     localStorage.removeItem('atlas_offline_save');
 
-    if (!isMultiplayerDefeat && lives > 0) {
+    if (lives > 0) {
         if (reviveContainer) reviveContainer.classList.add('hide-element');
-        finalizeGameOver(isMultiplayerDefeat, oppUid);
+        finalizeGameOver();
     } else if (rewardedAdsUsed < MAX_REWARDS && reviveContainer) {
         reviveContainer.classList.remove('hide-element');
         if (revivesLeftEl) revivesLeftEl.textContent = MAX_REWARDS - rewardedAdsUsed;
-        reviveContainer.dataset.oppUid = oppUid || '';
-        reviveContainer.dataset.isOnline = isMultiplayerDefeat;
     } else {
         if (reviveContainer) reviveContainer.classList.add('hide-element');
-        finalizeGameOver(isMultiplayerDefeat, oppUid);
+        finalizeGameOver();
     }
 }
 
-async function finalizeGameOver(isOnline, oppUid) {
+function finalizeGameOver() {
     if (reviveContainer) reviveContainer.classList.add('hide-element');
-    if (isOnline && oppUid) {
-        // security update: final state sync handled by server; ui fallback
-        statusBox.textContent = "OVER";
-        statusBox.style.color = "var(--loss)";
-    } else if (!isOnline) {
-        statusBox.textContent = "OVER";
-        statusBox.style.color = "var(--loss)";
-    }
+    statusBox.textContent = "OVER";
+    statusBox.style.color = "var(--loss)";
 }
 
 if (rewardAdBtn) {
@@ -660,45 +630,41 @@ if (rewardAdBtn) {
         window.adBreak({
             type: 'reward',
             name: 'extra_life',
-            beforeAd: () => { 
+            beforeAd: () => {
                 muteGameAudio();
-                stopTimer(); 
+                if (!isMultiplayer) stopTimer();
             },
             afterAd: () => {
                 unmuteGameAudio();
             },
             beforeReward: (showAdFn) => { showAdFn(); },
-            adDismissed: () => { 
+            adDismissed: () => {
                 unmuteGameAudio();
-                setSystemMessage("ad skipped. no revive.", true); 
+                setSystemMessage("ad skipped. no revive.", true);
             },
             adViewed: async () => {
                 unmuteGameAudio();
+                if (isMultiplayer) {
+                    reviveContainer.classList.add('hide-element');
+                    await mpRevive();
+                    return;
+                }
                 rewardedAdsUsed++;
                 lives = 1;
                 updateLivesDisplay();
                 gameOverPanel.classList.add('hide-element');
                 reviveContainer.classList.add('hide-element');
                 playInputGroup.classList.remove('hide-element');
-                
-                const isOnline = reviveContainer.dataset.isOnline === 'true';
-                
-                if (isOnline) {
-                    // security update: request revive via server queue
-                    db.ref(`games/${currentGameId}/moves_queue`).push({
-                        action: 'revive',
-                        uid: currentUser.uid,
-                        timestamp: firebase.database.ServerValue.TIMESTAMP
-                    });
-                    setSystemMessage("revive request sent to server...", false);
-                    startTimer();
-                } else {
-                    playerInput.disabled = false; submitBtn.disabled = false; playerInput.focus();
-                    turnIndicator.textContent = "YOUR TURN";
-                    turnIndicator.style.color = "var(--win)";
-                    setSystemMessage("revived via ad! your turn.", false);
-                    startTimer();
-                }
+
+                // clear the game-over splash left on the letter box
+                statusBox.style.color = '';
+                statusBox.textContent = currentLetter ? currentLetter.toUpperCase() : '…';
+
+                playerInput.disabled = false; submitBtn.disabled = false; playerInput.focus();
+                turnIndicator.textContent = "YOUR TURN";
+                turnIndicator.style.color = "var(--win)";
+                setSystemMessage("revived via ad! your turn.", false);
+                startTimer();
             }
         });
     });
@@ -707,36 +673,27 @@ if (rewardAdBtn) {
 if (declineReviveBtn) {
     declineReviveBtn.addEventListener('click', () => {
         playSound(clickSound);
-        const isOnline = reviveContainer.dataset.isOnline === 'true';
-        const oppUid = reviveContainer.dataset.oppUid;
-        finalizeGameOver(isOnline, oppUid);
+        if (isMultiplayer) { mpConcede('lives'); return; }
+        finalizeGameOver();
     });
 }
 
 async function handleTimeout() {
     playSound(wrongSound);
-    if (isMultiplayer) {
-        // security update: push timeout event to server queue for validation
-        db.ref(`games/${currentGameId}/moves_queue`).push({
-            action: 'timeout',
-            uid: currentUser.uid,
-            timestamp: firebase.database.ServerValue.TIMESTAMP
-        });
+    lives--;
+    updateLivesDisplay();
+    if (lives <= 0) {
+        setSystemMessage(`time's up! out of lives.`, true);
+        triggerGameOver();
     } else {
-        lives--;
-        updateLivesDisplay();
-        if (lives <= 0) {
-            setSystemMessage(`time's up! out of lives.`, true);
-            triggerGameOver(false, null);
-        } else {
-            setSystemMessage(`time's up! lost a life and your turn. cpu will play.`, true);
-            playerInput.disabled = true; submitBtn.disabled = true;
-            saveOfflineState();
-            setTimeout(computerTurn, 1500);
-        }
+        setSystemMessage(`time's up! lost a life and your turn. cpu will play.`, true);
+        playerInput.disabled = true; submitBtn.disabled = true;
+        saveOfflineState();
+        setTimeout(computerTurn, 1500);
     }
 }
 
+// ===================== DASHBOARD TABS =====================
 const tabBtns = document.querySelectorAll('.tab-btn:not(.diff-btn):not(.cat-btn)');
 const tabPanes = document.querySelectorAll('.tab-pane');
 
@@ -748,9 +705,9 @@ tabBtns.forEach(btn => {
             p.classList.remove('active-pane');
             p.classList.add('hide-element');
         });
-        
+
         btn.classList.add('active');
-        
+
         const targetId = btn.getAttribute('data-target');
         if (targetId) {
             const targetPane = document.getElementById(targetId);
@@ -762,6 +719,7 @@ tabBtns.forEach(btn => {
     });
 });
 
+// ===================== CAREER LADDER =====================
 const careerTiers = [
     { name: "gully cricketer", threshold: 0 },
     { name: "school cricketer", threshold: 25 },
@@ -786,8 +744,7 @@ const careerTiers = [
     { name: "national team captain", threshold: 10000 }
 ];
 
-// --- special modes gated behind career progression ---
-// general is always available; these unlock at the listed career tier / CP.
+// special categories unlock at the listed tier; general is always available
 const MODE_UNLOCKS = {
     women:    { threshold: 60,   tier: "school captain" },
     men:      { threshold: 180,  tier: "local club captain" },
@@ -798,7 +755,7 @@ const MODE_LABELS = { women: "Women only", men: "Men only", domestic: "Domestic 
 
 function isModeUnlocked(cat, cp) {
     const req = MODE_UNLOCKS[cat];
-    if (!req) return true; // general + anything ungated
+    if (!req) return true;
     return (cp || 0) >= req.threshold;
 }
 
@@ -808,29 +765,25 @@ function showModeLockHint(cat) {
     if (!req || !help) return;
     help.style.opacity = '0';
     setTimeout(() => {
-        help.innerHTML = `<span>\uD83D\uDD12 locked:</span> ${MODE_LABELS[cat]} unlocks at ${req.tier} (${req.threshold} CP).`;
+        help.innerHTML = `<span>🔒 locked:</span> ${MODE_LABELS[cat]} unlocks at ${req.tier} (${req.threshold} CP).`;
         help.style.opacity = '1';
     }, 120);
 }
 
 function applyModeLocks(cp) {
-    document.querySelectorAll('.cat-btn').forEach(btn => {
-        const cat = (btn.getAttribute('data-category') || btn.textContent).toLowerCase().replace(' only', '').trim();
+    catTabs.forEach(btn => {
+        const cat = (btn.getAttribute('data-category') || 'general').toLowerCase().trim();
         btn.classList.toggle('locked', !isModeUnlocked(cat, cp));
     });
-    // if the currently-selected category just became (or is) locked, fall back to general
     if (!isModeUnlocked(currentCategory, cp)) {
         currentCategory = 'general';
-        document.querySelectorAll('.cat-btn').forEach(b =>
+        catTabs.forEach(b =>
             b.classList.toggle('active', (b.getAttribute('data-category') || '').toLowerCase() === 'general'));
-        if (typeof updateHelpText === 'function') updateHelpText();
+        updateHelpText();
     }
 }
 
-// wipes career progress: CP back to 0, rank reset, special modes re-locked.
-// resets the local UI immediately, then wipes the value from the cloud and
-// reports whether that write actually landed (a silent db-rules block would
-// otherwise leave the old CP intact on next load).
+// wipes career progress: CP to 0, rank reset, special modes re-locked
 function resetCareerProgress() {
     totalUserCP = 0;
     if (userCpDisplay) userCpDisplay.textContent = '0.0 CP';
@@ -838,14 +791,14 @@ function resetCareerProgress() {
     updateCareerDisplay(0);
     applyModeLocks(0);
 
-    if (!currentUser) { showResetStatus("signed out \u2014 nothing to reset", false); return; }
+    if (!currentUser) { showResetStatus("signed out — nothing to reset", false); return; }
 
-    showResetStatus("resetting\u2026", null);
+    showResetStatus("resetting…", null);
     db.ref(`users/${currentUser.uid}/cp`).set(0)
-        .then(() => showResetStatus("\u2713 career reset in the cloud", true))
+        .then(() => showResetStatus("✓ career reset in the cloud", true))
         .catch(err => {
             console.warn('[engine] cloud cp reset failed (db rules?):', err);
-            showResetStatus("\u26A0 cloud reset blocked \u2014 check db rules", false);
+            showResetStatus("⚠ cloud reset blocked — check db rules", false);
         });
 }
 
@@ -884,7 +837,7 @@ function renderCareerLadder(cp) {
         const isCurrent = i === curIdx;
         const mode = unlockByThreshold[tier.threshold];
         const badge = mode
-            ? `<span class="ladder-unlock ${reached ? 'got' : ''}">${reached ? '\uD83D\uDD13' : '\uD83D\uDD12'} ${MODE_LABELS[mode]}</span>`
+            ? `<span class="ladder-unlock ${reached ? 'got' : ''}">${reached ? '🔓' : '🔒'} ${MODE_LABELS[mode]}</span>`
             : '';
         return `<div class="ladder-row ${reached ? 'reached' : 'locked'} ${isCurrent ? 'current' : ''}">
             <div class="ladder-main">
@@ -900,30 +853,24 @@ function renderCareerLadder(cp) {
 
 function updateCareerDisplay(totalCp) {
     let currentTierIndex = 0;
-    
     for (let i = 0; i < careerTiers.length; i++) {
-        if (totalCp >= careerTiers[i].threshold) {
-            currentTierIndex = i;
-        } else {
-            break;
-        }
+        if (totalCp >= careerTiers[i].threshold) currentTierIndex = i;
+        else break;
     }
-    
+
     const currentTier = careerTiers[currentTierIndex];
     const nextTier = careerTiers[currentTierIndex + 1];
-    
+
     document.getElementById('career-rank-title').textContent = currentTier.name;
     document.getElementById('career-cp-value').textContent = parseFloat(totalCp).toFixed(1);
-    
+
     const fillEl = document.getElementById('career-progress-fill');
-    
+
     if (nextTier) {
         const cpNeeded = nextTier.threshold - totalCp;
         const tierRange = nextTier.threshold - currentTier.threshold;
         const cpEarnedInTier = totalCp - currentTier.threshold;
-        const progressPercent = (cpEarnedInTier / tierRange) * 100;
-        
-        fillEl.style.width = `${progressPercent}%`;
+        fillEl.style.width = `${(cpEarnedInTier / tierRange) * 100}%`;
         document.getElementById('next-rank-title').textContent = nextTier.name;
         document.getElementById('cp-remaining-text').textContent = `(${parseFloat(cpNeeded).toFixed(1)} cp needed)`;
     } else {
@@ -932,14 +879,13 @@ function updateCareerDisplay(totalCp) {
         document.getElementById('cp-remaining-text').textContent = "";
     }
 
-    // does the next level unlock a special mode?
     const unlockNote = document.getElementById('next-unlock-note');
     if (unlockNote) {
         const nextUnlock = nextTier
             ? Object.entries(MODE_UNLOCKS).find(([, r]) => r.threshold === nextTier.threshold)
             : null;
         if (nextUnlock) {
-            unlockNote.textContent = `\uD83D\uDD13 Next level unlocks ${MODE_LABELS[nextUnlock[0]]}`;
+            unlockNote.textContent = `🔓 Next level unlocks ${MODE_LABELS[nextUnlock[0]]}`;
             unlockNote.classList.remove('hide-element');
         } else {
             unlockNote.classList.add('hide-element');
@@ -948,49 +894,42 @@ function updateCareerDisplay(totalCp) {
 }
 
 function updateLivesDisplay() {
-    yourLivesEl.textContent = '♥'.repeat(Math.max(0, lives)) + '♡'.repeat(Math.max(0, 3 - lives));
+    yourLivesEl.textContent = hearts(lives);
 }
 
+// ===================== SOLO: START A GAME =====================
 btnOffline.addEventListener('click', () => {
     playSound(clickSound);
     isMultiplayer = false;
     rewardedAdsUsed = 0;
-    
-    const modeMap = { 'med': 'medium', 'medium': 'medium', 'hard': 'hard', 'easy': 'easy' };
-    const catMap = { 'gen': 'general', 'general': 'general', 'intl': 'international', 'international': 'international', 'dom': 'domestic', 'domestic': 'domestic', 'men': 'men', 'wmn': 'women', 'women': 'women' };
 
-    // a locked mode can never be played — fall back to general
+    // a locked category can never be played — fall back to general
     if (!isModeUnlocked(currentCategory, totalUserCP)) currentCategory = 'general';
-
-    currentMode = modeMap[(currentMode || '').toLowerCase().trim()] || 'easy';
-    currentCategory = catMap[(currentCategory || '').toLowerCase().trim()] || 'general';
+    if (!difficultyDesc[currentMode]) currentMode = 'easy';
+    if (!categoryDesc[currentCategory]) currentCategory = 'general';
 
     welcomeView.style.display = 'none';
     gameView.style.display = 'flex';
     playInputGroup.classList.remove('hide-element');
     gameOverPanel.classList.add('hide-element');
-    if (typeof reviveContainer !== 'undefined' && reviveContainer) reviveContainer.classList.add('hide-element');
+    btnReturnMain.classList.remove('hide-element');
+    if (reviveContainer) reviveContainer.classList.add('hide-element');
     opponentNameEl.textContent = 'CPU';
     opponentLivesEl.classList.add('hide-element');
-    
-    // no auto-restore: every offline game is a fresh start. exiting a game
-    // discards it (see the exit-confirm flow), so we never resume an old chain.
-    localStorage.removeItem('atlas_offline_save');
-    const loaded = false;
+    statusBox.style.color = '';
+    statusBox.textContent = '…';
 
-    if (!loaded) {
-        lives = 3; score = 0; currentLetter = ''; 
-        if (typeof usedPlayers !== 'undefined') usedPlayers.clear(); 
-        if (typeof chainList !== 'undefined') chainList.innerHTML = '';
-        if (typeof scoreEl !== 'undefined') scoreEl.textContent = score; 
-        if (typeof updateLivesDisplay === 'function') updateLivesDisplay();
-    }
-    
-    if (typeof playerInput !== 'undefined') playerInput.value = '';
-    
-    // meta enrichment is optional and online-only; never let it block the start
-   // meta enrichment is optional and online-only; never let it block the start.
-    // it only feeds the category filters, so general mode skips the download.
+    // every offline game is a fresh start
+    localStorage.removeItem('atlas_offline_save');
+    lives = 3; score = 0; currentLetter = '';
+    usedPlayers.clear();
+    chainList.innerHTML = '';
+    scoreEl.textContent = score;
+    updateLivesDisplay();
+    playerInput.value = '';
+
+    // meta enrichment only feeds the category filters, so general mode skips
+    // the download (player_meta grows with every verified cricketer)
     const needsMeta = currentCategory !== 'general';
     const metaPromise = (needsMeta && navigator.onLine)
         ? Promise.race([
@@ -1001,61 +940,32 @@ btnOffline.addEventListener('click', () => {
 
     loadCatalogData().then(async (data) => {
         if (!data) {
-            if (typeof setSystemMessage === 'function') setSystemMessage("player database unavailable.", true);
-            if (typeof turnIndicator !== 'undefined') { turnIndicator.textContent = "LOAD FAILED"; turnIndicator.style.color = "var(--loss)"; }
-            if (typeof statusBox !== 'undefined') statusBox.textContent = "!";
+            setSystemMessage("player database unavailable.", true);
+            turnIndicator.textContent = "LOAD FAILED"; turnIndicator.style.color = "var(--loss)";
+            statusBox.textContent = "!";
             return;
         }
 
         const metaMap = await metaPromise;
+        playersCatalog = buildCatalog(data, metaMap);
 
-        let sourceData = data.players ? data.players : data;
-        let rawArray = Array.isArray(sourceData) ? sourceData : Object.values(sourceData);
-
-        playersCatalog = rawArray.map(p => ({
-            name: (p.name || '').toLowerCase().trim(),
-            unique_name: (p.unique_name || p.name || '').toLowerCase().trim(),
-            full_name: (p.full_name || '').toLowerCase().trim(),
-            identifier: p.identifier || null,
-            meta: (p.identifier && metaMap[p.identifier]) ? metaMap[p.identifier] : null
-        })).filter(p => p.name);
-
-        if (!loaded) {
-            if (typeof playerInput !== 'undefined') playerInput.disabled = true; 
-            if (typeof submitBtn !== 'undefined') submitBtn.disabled = true;
-            if (typeof turnIndicator !== 'undefined') {
-                turnIndicator.textContent = `MODE: ${currentMode}`;
-                turnIndicator.style.color = "var(--text)";
-            }
-            if (typeof setSystemMessage === 'function') setSystemMessage("engine initialized. cpu will start.", false);
-            
-            setTimeout(() => {
-                if (typeof computerTurn === 'function') computerTurn();
-            }, 800);
-        } else {
-            if (typeof playerInput !== 'undefined') { playerInput.disabled = false; playerInput.focus(); }
-            if (typeof submitBtn !== 'undefined') submitBtn.disabled = false; 
-            if (typeof turnIndicator !== 'undefined') {
-                turnIndicator.textContent = "YOUR TURN";
-                turnIndicator.style.color = "var(--win)";
-            }
-            if (typeof setSystemMessage === 'function') setSystemMessage("match restored. your turn.", false);
-            if (typeof startTimer === 'function') startTimer();
-        }
+        playerInput.disabled = true;
+        submitBtn.disabled = true;
+        turnIndicator.textContent = `MODE: ${currentMode}`;
+        turnIndicator.style.color = "var(--text)";
+        setSystemMessage("engine initialized. cpu will start.", false);
+        setTimeout(computerTurn, 800);
     }).catch(err => {
-        console.error('[engine] catalog load failed (firebase + local json):', err);
-        if (typeof setSystemMessage === 'function') setSystemMessage("couldn't load the player database. connect once so it can cache for offline, then retry.", true);
-        if (typeof turnIndicator !== 'undefined') { turnIndicator.textContent = "LOAD FAILED"; turnIndicator.style.color = "var(--loss)"; }
-        if (typeof statusBox !== 'undefined') statusBox.textContent = "!";
+        console.error('[engine] catalog load failed:', err);
+        setSystemMessage("couldn't load the player database. connect once so it can cache for offline, then retry.", true);
+        turnIndicator.textContent = "LOAD FAILED"; turnIndicator.style.color = "var(--loss)";
+        statusBox.textContent = "!";
     });
 });
 
-// loads the ~18k player catalog. tries firebase when online (bounded by a
-// timeout), and falls back to the service-worker-cached cricket_atlas.json so
-// "play offline" works with no connection at all.
-// loads the ~19k player catalog. the bundled json is served by github pages and
-// cached by the service worker — no realtime-database egress, no cold-start wait.
-// firebase is kept only as a fallback if the file is missing or corrupt.
+// ===================== PLAYER CATALOG =====================
+// the bundled json is served by github pages and cached by the service worker —
+// no realtime-database egress, no cold-start wait. firebase is only a fallback.
 async function loadPlayersData() {
     try {
         const resp = await fetch('./cricket_atlas.json');
@@ -1076,8 +986,6 @@ async function loadPlayersData() {
     throw new Error('no player catalog available');
 }
 
-// caches the raw catalog fetch so the first "Play offline" doesn't wait on it.
-// preloaded when the menu appears; retried on failure.
 let catalogDataPromise = null;
 function loadCatalogData() {
     if (!catalogDataPromise) {
@@ -1089,7 +997,27 @@ function loadCatalogData() {
     return catalogDataPromise;
 }
 function preloadCatalog() {
-    loadCatalogData().catch(() => {}); // fire-and-forget warmup; errors surface at play time
+    loadCatalogData().catch(() => {});
+}
+
+function buildCatalog(data, metaMap) {
+    const source = data && data.players ? data.players : data;
+    const rawArray = Array.isArray(source) ? source : Object.values(source || {});
+    return rawArray.map(p => ({
+        name: (p.name || '').toLowerCase().trim(),
+        unique_name: (p.unique_name || p.name || '').toLowerCase().trim(),
+        full_name: (p.full_name || '').toLowerCase().trim(),
+        identifier: p.identifier || null,
+        meta: (p.identifier && metaMap && metaMap[p.identifier]) ? metaMap[p.identifier] : null
+    })).filter(p => p.name);
+}
+
+// online play leans on the catalog for easy-mode initials
+function ensurePlayersCatalog() {
+    if (playersCatalog.length) return;
+    loadCatalogData()
+        .then(data => { if (!playersCatalog.length) playersCatalog = buildCatalog(data, {}); })
+        .catch(() => {});
 }
 
 function shuffle(arr) {
@@ -1120,32 +1048,32 @@ function estimateEra(extract) {
 
 function demoMatchesCategory(demo, cat) {
     switch (cat) {
-        case 'international': return demo.isIntl === true;
-        case 'domestic':      return demo.isIntl !== true;
-        case 'women':         return demo.isWomen === true;
-        case 'men':           return demo.isWomen !== true;
-        default:              return true; 
+        case 'intl':     return demo.isIntl === true;
+        case 'domestic': return demo.isIntl !== true;
+        case 'women':    return demo.isWomen === true;
+        case 'men':      return demo.isWomen !== true;
+        default:         return true;
     }
 }
 
 function metaMatchesCategory(meta, cat) {
     if (!meta) return null;
     switch (cat) {
-        case 'international': return meta.intl === true;
-        case 'domestic':      return meta.intl !== true;
-        case 'women':         return meta.women === true;
-        case 'men':           return meta.women !== true;
-        default:              return true;
+        case 'intl':     return meta.intl === true;
+        case 'domestic': return meta.intl !== true;
+        case 'women':    return meta.women === true;
+        case 'men':      return meta.women !== true;
+        default:         return true;
     }
 }
 
+// write-once per cricketer: the db rules reject overwrites, so a rejection here
+// just means someone already classified this player
 function cachePlayerMeta(identifier, demo, era) {
     if (!identifier || !currentUser) return;
     try {
         const payload = { intl: demo.isIntl === true, women: demo.isWomen === true };
         if (era != null) payload.era = era;
-        // write-once per player: db rules reject overwrites, so a rejection here
-        // just means someone else already classified this cricketer.
         db.ref(`player_meta/${identifier}`).set(payload).catch(() => {});
     } catch (e) {
         console.warn('[engine] player_meta cache failed:', e);
@@ -1153,21 +1081,59 @@ function cachePlayerMeta(identifier, demo, era) {
 }
 
 function isFullBirthName(input, resolved) {
-    if (!resolved) return true; 
-    const norm = s => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    if (!resolved) return true;
+    const norm = s => s.normalize("NFD").replace(/[̀-ͯ]/g, "");
     const rParts = norm(resolved).trim().split(/\s+/);
-    if (rParts.length < 2) return true; 
+    if (rParts.length < 2) return true;
     const inputTokens = norm(input).trim().split(/\s+/).filter(Boolean).map(t => t.replace(/\./g, ''));
-    const resolvedGiven = rParts.slice(0, -1); 
+    const resolvedGiven = rParts.slice(0, -1);
     for (const g of resolvedGiven) {
-        if (g.length <= 1) continue; 
+        if (g.length <= 1) continue;
         if (!inputTokens.some(t => t === g)) return false;
     }
     return true;
 }
 
+// ===================== NAME HELPERS =====================
+// the chain form of a name: plain a-z, no accents, apostrophes or trailing dots.
+// it decides the starting and ending letters, and it's what online moves store.
+function toChainName(raw) {
+    return String(raw || '')
+        .normalize('NFD').replace(/[̀-ͯ]/g, '')
+        .toLowerCase()
+        .replace(/['’]/g, '')
+        .replace(/[^a-z0-9 .-]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/^[^a-z]+/, '')
+        .replace(/[^a-z]+$/, '');
+}
+
+function lastLetterOf(name) {
+    const c = toChainName(name);
+    return c ? c.slice(-1) : '';
+}
+
+// one key per real cricketer, so different spellings of the same player collide
+function playerKey(name) {
+    return String(name || '')
+        .normalize('NFD').replace(/[̀-ͯ]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '')
+        .slice(0, 60);
+}
+
+function summarize(extract) {
+    return String(extract || '').split('\n')[0].slice(0, 400);
+}
+
+function badgeFor(demo) {
+    return demo.isIntl ? 'intl' : (demo.isDomestic ? 'domestic' : 'cricketer');
+}
+
+// ===================== THINKING / VERIFYING LINES =====================
 // cricket-flavoured "the engine is pondering" lines, cycled while the cpu
-// resolves candidates (which can take a while — live wikipedia/cricinfo lookups).
+// resolves candidates (live wikipedia/cricinfo lookups take a while).
 const THINKING_LINES = [
     "consulting Wisden…",
     "checking the scorecard…",
@@ -1208,8 +1174,6 @@ function stopThinking() {
     if (thinkingTimer) { clearInterval(thinkingTimer); thinkingTimer = null; }
 }
 
-// a separate set of lines for while a PLAYER'S move is being verified, so the
-// "verifying '<name>'" state keeps moving instead of resetting to "system ready".
 const VERIFY_LINES = [
     "checking the record books…",
     "counting the caps…",
@@ -1227,6 +1191,7 @@ let verifyTimer = null;
 
 function startVerifying(name) {
     stopVerifying();
+    clearTimeout(messageResetTimer);
     const lines = shuffle(VERIFY_LINES);
     let i = 0;
     messageEl.style.color = "var(--accent)";
@@ -1242,8 +1207,9 @@ function stopVerifying() {
     if (verifyTimer) { clearInterval(verifyTimer); verifyTimer = null; }
 }
 
-// the cpu now plays against its own shot clock. if it can't produce a valid
-// move inside the budget for the current difficulty, it forfeits and you win.
+// ===================== CPU =====================
+// the cpu plays against its own shot clock. if it can't produce a valid move
+// inside the budget for the current difficulty, it forfeits and you win.
 const CPU_TIME_BUDGET = { easy: 50, medium: 100, hard: Infinity };
 let cpuCountdownTimer = null;
 // the very first cpu move after a cold boot is slow (warming up network +
@@ -1268,8 +1234,7 @@ function stopCpuCountdown() {
     timerDisplay.classList.remove('timer-danger');
 }
 
-// resolves with { __timeout: true } if the wrapped promise doesn't settle in
-// time — so a single stalled network lookup can't run past the cpu's clock.
+// resolves with { __timeout: true } if the wrapped promise doesn't settle in time
 function withDeadline(promise, ms) {
     return Promise.race([
         promise,
@@ -1282,8 +1247,6 @@ async function computerTurn() {
     startThinking();
     playerInput.disabled = true; submitBtn.disabled = true;
 
-    // cpu shot clock — not enforced on the very first move (cold-start latency)
-    // or when the budget is infinite (hard mode). enforced otherwise.
     const budgetSecs = CPU_TIME_BUDGET[currentMode] || 50;
     const enforceClock = cpuClockArmed && Number.isFinite(budgetSecs);
     cpuClockArmed = true;
@@ -1304,16 +1267,14 @@ async function computerTurn() {
         pool = shuffle(pool);
     }
 
-    let selected, trueFullName, extract, finalPlayName;
+    let trueFullName, extract, finalPlayName;
     let foundValid = false;
     let attempts = 0;
-    const MAX_ATTEMPTS = 30; 
+    const MAX_ATTEMPTS = 30;
 
-    // cap each individual lookup so one slow/hung request can't swallow the
-    // whole shot clock (the old code handed the first attempt the entire budget).
+    // cap each lookup so one slow request can't swallow the whole shot clock,
+    // and verify candidates a batch at a time in parallel
     const PER_ATTEMPT_MS = 6000;
-    // verify candidates a batch at a time in PARALLEL rather than one-by-one, so
-    // the cpu's turn isn't (attempts x latency) long on a slow connection.
     const BATCH_SIZE = 6;
 
     while (pool.length > 0 && !foundValid && attempts < MAX_ATTEMPTS) {
@@ -1335,9 +1296,7 @@ async function computerTurn() {
             if (!wd || wd.__timeout || !wd.resolved) continue;
             const ex = wd.extract;
 
-            // only play names we can actually confirm as cricketers. this skips
-            // unverified resolutions that used to surface as placeholder text
-            // ("...recognized in the competitive sports registry") or name pages.
+            // only play names we can actually confirm as cricketers
             if (!ex || !/cricket|batsman|bowler|wicket-keeper|all-rounder/.test(ex.toLowerCase())) continue;
 
             const demo = scanDemographics(ex);
@@ -1347,9 +1306,8 @@ async function computerTurn() {
 
             const formats = getNameFormats(wd.resolved, wd.isUnresolved);
             const tempPlayName = (currentMode === 'medium' || currentMode === 'hard') ? formats.full : cand.name;
-            if (currentLetter !== '' && tempPlayName.charAt(0) !== currentLetter) continue;
+            if (currentLetter !== '' && toChainName(tempPlayName).charAt(0) !== currentLetter) continue;
 
-            selected = cand;
             trueFullName = wd.resolved;
             extract = ex;
             finalPlayName = tempPlayName;
@@ -1367,20 +1325,20 @@ async function computerTurn() {
         const reason = timedOut
             ? `cpu ran out of time (${budgetSecs}s). you win!`
             : (currentCategory !== 'general'
-                ? `cpu couldn't find a valid ${currentCategory} name. you win!`
+                ? `cpu couldn't find a valid ${CATEGORY_LABELS[currentCategory].toLowerCase()} name. you win!`
                 : "cpu exhausted options. you win!");
         setSystemMessage(reason, false);
-        triggerGameOver(false, null);
+        triggerGameOver();
         return;
     }
 
     usedPlayers.add(trueFullName);
-    currentLetter = getLastLetterOfSurname(finalPlayName);
+    currentLetter = lastLetterOf(finalPlayName);
     statusBox.textContent = currentLetter.toUpperCase();
-    
-    renderFeedItem(finalPlayName, extract, false, 0);
+
+    renderFeedItem({ name: finalPlayName, text: extract, who: 'cpu' });
     saveOfflineState();
-    
+
     playerInput.disabled = false; submitBtn.disabled = false; playerInput.focus();
     turnIndicator.textContent = "YOUR TURN";
     turnIndicator.style.color = "var(--win)";
@@ -1388,470 +1346,212 @@ async function computerTurn() {
     startTimer();
 }
 
-findMatchBtn.addEventListener('click', () => {
-    playSound(clickSound);
-    findMatchBtn.disabled = true; 
-    findMatchBtn.textContent = 'SEARCHING...';
-    lobbyStatus.textContent = 'connecting to global ranked arena...';
+// ===================== MOVE VERIFICATION (solo + online) =====================
+// returns { clarify } for a no-fault re-prompt, { ok: false, reason } for a
+// strike, or { ok: true, resolved, extract, demo } for a valid cricketer.
+async function verifyMove(typed, ctx) {
+    const mode = ctx.mode;
+    const category = ctx.category;
+    const isUsed = ctx.isUsed;
 
-    const lobbyRef = db.ref('ranked_lobby');
-    lobbyRef.transaction(current => {
-        if (!current || current.status === 'full') {
-            const newGameKey = db.ref('games').push().key;
-            return {
-                gameId: newGameKey,
-                status: 'waiting',
-                p1: { uid: currentUser.uid, name: currentUser.displayName }
-            };
-        } else if (current.status === 'waiting') {
-            if (current.p1.uid === currentUser.uid) return; 
-            current.status = 'full';
-            current.p2 = { uid: currentUser.uid, name: currentUser.displayName };
-            return current;
-        }
-    }, (err, committed, snapshot) => {
-        if (!committed || err) {
-            findMatchBtn.disabled = false;
-            findMatchBtn.textContent = 'FIND MATCH';
-            lobbyStatus.textContent = 'matchmaking timeout. please try again.';
-            return;
-        }
-
-        const res = snapshot.val();
-        currentGameId = res.gameId;
-        gameRef = db.ref(`games/${currentGameId}`);
-
-        if (res.p1.uid === currentUser.uid) {
-            gameRef.set({
-                status: 'waiting',
-                isRanked: true,
-                p1: { uid: currentUser.uid, name: currentUser.displayName, lives: 3 },
-                createdAt: firebase.database.ServerValue.TIMESTAMP
-            });
-
-            lobbyStatus.textContent = 'room created. waiting for opponent to bridge...';
-
-            gameRef.on('value', function listener(s) {
-                const g = s.val();
-                if (g && g.status === 'playing') {
-                    gameRef.off('value', listener);
-                    db.ref('ranked_lobby').transaction(curr => { if (curr && curr.gameId === currentGameId) return null; });
-                    initOnlineEngine(currentGameId, g);
-                }
-            });
-        } else {
-            gameRef.update({
-                status: 'playing',
-                p2: { uid: currentUser.uid, name: currentUser.displayName, lives: 3 },
-                turn: res.p1.uid,
-                currentLetter: '',
-                moveCount: 0
-            }).then(() => {
-                db.ref('ranked_lobby').transaction(curr => { if (curr && curr.gameId === currentGameId) return null; });
-                gameRef.once('value', s => { initOnlineEngine(currentGameId, s.val()); });
-            });
-        }
-    });
-});
-
-if (btnCreatePrivate) {
-    btnCreatePrivate.addEventListener('click', () => {
-        playSound(clickSound);
-        btnCreatePrivate.disabled = true;
-        lobbyStatus.textContent = 'generating secure match code...';
-        
-        const generateCode = () => Math.floor(1000 + Math.random() * 9000).toString();
-        
-        const attemptCreate = () => {
-            const code = generateCode();
-            const roomRef = db.ref(`private_rooms/${code}`);
-            
-            roomRef.transaction(current => {
-                if (current === null) {
-                    return {
-                        status: 'waiting',
-                        isRanked: false,
-                        p1: { uid: currentUser.uid, name: currentUser.displayName, lives: 3 },
-                        createdAt: firebase.database.ServerValue.TIMESTAMP
-                    };
-                }
-            }, (err, committed, snap) => {
-                if (err || !committed) {
-                    attemptCreate(); 
-                    return;
-                }
-                
-                currentGameId = code;
-                gameRef = roomRef;
-                
-                if (privateCodeDisplay) {
-                    privateCodeDisplay.classList.remove('hide-element');
-                    privateCodeDisplay.innerHTML = `room code: <span>${code}</span>`;
-                }
-                lobbyStatus.textContent = 'send the room code to your friend...';
-                
-                gameRef.on('value', function privateListener(s) {
-                    const g = s.val();
-                    if (g && g.status === 'playing') {
-                        gameRef.off('value', privateListener);
-                        if (privateCodeDisplay) privateCodeDisplay.classList.add('hide-element');
-                        btnCreatePrivate.disabled = false;
-                        initOnlineEngine(code, g);
-                    }
-                });
-            });
-        };
-        attemptCreate();
-    });
-}
-
-if (btnJoinPrivate) {
-    btnJoinPrivate.addEventListener('click', () => {
-        playSound(clickSound);
-        const code = privateCodeInput.value.trim();
-        if (!code || code.length !== 4) { lobbyStatus.textContent = 'enter a valid 4-digit code.'; return; }
-        
-        btnJoinPrivate.disabled = true;
-        lobbyStatus.textContent = `searching for room ${code}...`;
-        
-        const roomRef = db.ref(`private_rooms/${code}`);
-        roomRef.transaction(current => {
-            if (current && current.status === 'waiting') {
-                if (current.p1.uid === currentUser.uid) return; 
-                current.status = 'playing';
-                current.p2 = { uid: currentUser.uid, name: currentUser.displayName, lives: 3 };
-                current.turn = current.p1.uid;
-                current.currentLetter = '';
-                current.moveCount = 0;
-                return current;
-            }
-        }, (err, committed, snap) => {
-            btnJoinPrivate.disabled = false;
-            if (committed && snap.exists()) {
-                currentGameId = code;
-                gameRef = roomRef;
-                if (privateCodeDisplay) privateCodeDisplay.classList.add('hide-element');
-                initOnlineEngine(code, snap.val());
-            } else {
-                lobbyStatus.textContent = 'room unavailable, expired, or full.';
-            }
-        });
-    });
-}
-
-function initOnlineEngine(gameId, initialData) {
-    lobbyView.style.display = 'none'; 
-    gameView.style.display = 'flex'; 
-    chainList.innerHTML = '';
-    playInputGroup.classList.remove('hide-element');
-    gameOverPanel.classList.add('hide-element');
-    if (reviveContainer) reviveContainer.classList.add('hide-element');
-    playerInput.value = '';
-    rewardedAdsUsed = 0;
-    
-    const isP1 = initialData.p1.uid === currentUser.uid;
-    const opponent = isP1 ? initialData.p2 : initialData.p1;
-    opponentNameEl.textContent = opponent ? opponent.name.split(' ')[0] : 'WAITING';
-    opponentLivesEl.classList.remove('hide-element');
-
-    gameRef.child('moves').off();
-    gameRef.on('value', snap => {
-        const game = snap.val(); if (!game) return;
-        renderOnlineState(game, isP1);
-    });
-
-    gameRef.child('moves').on('child_added', snap => {
-        const move = snap.val();
-        renderFeedItem(move.displayName, move.extract, move.uid === currentUser.uid, move.cpEarned || 0);
-    });
-}
-
-function renderOnlineState(game, amIP1) {
-    const myLives = amIP1 ? game.p1.lives : (game.p2 ? game.p2.lives : 3);
-    const oppLives = amIP1 ? (game.p2 ? game.p2.lives : 3) : game.p1.lives;
-    
-    yourLivesEl.textContent = '♥'.repeat(Math.max(0, myLives)) + '♡'.repeat(Math.max(0, 3 - myLives));
-    opponentLivesEl.textContent = '♥'.repeat(Math.max(0, oppLives)) + '♡'.repeat(Math.max(0, 3 - oppLives));
-    scoreEl.textContent = game.moveCount || 0;
-
-    if (game.p2) {
-        const opponent = amIP1 ? game.p2 : game.p1;
-        opponentNameEl.textContent = opponent.name.split(' ')[0];
-    }
-
-    if (game.status === 'waiting') {
-        turnIndicator.textContent = "WAITING FOR FRIEND";
-        turnIndicator.style.color = "var(--text-dim)";
-        statusBox.textContent = "----";
-        playerInput.disabled = true; submitBtn.disabled = true;
-        stopTimer();
-        return;
-    }
-
-    if (game.status === 'revive_pending') {
-        stopTimer();
-        if (game.turn === currentUser.uid) {
-            const oppUid = amIP1 ? game.p2.uid : game.p1.uid;
-            triggerGameOver(true, oppUid);
-            setSystemMessage("you died. watch ad to revive?", true);
-        } else {
-            setSystemMessage("waiting for opponent to revive...", false);
-            playerInput.disabled = true; submitBtn.disabled = true;
-        }
-        return;
-    }
-
-    if (game.status === 'finished') {
-        stopTimer();
-        isMyTurn = false;
-        if (game.winner === currentUser.uid) {
-            turnIndicator.textContent = "VICTORY"; turnIndicator.style.color = "var(--win)";
-            statusBox.textContent = "WIN"; setSystemMessage("opponent eliminated. you win!", false);
-            finalizeGameOver(true, currentUser.uid);
-        } else {
-            turnIndicator.textContent = "DEFEAT"; turnIndicator.style.color = "var(--loss)";
-            statusBox.textContent = "LOSE"; setSystemMessage("you were eliminated.", true);
-            const oppUid = amIP1 ? game.p2.uid : game.p1.uid;
-            finalizeGameOver(true, oppUid);
-        }
-        return;
-    }
-
-    // security update: handle state recovery safely when server processes moves
-    const newlyMyTurn = (game.turn === currentUser.uid);
-    if(newlyMyTurn !== isMyTurn || (isMyTurn && playerInput.disabled)) {
-        isMyTurn = newlyMyTurn;
-        if (isMyTurn) {
-            turnIndicator.textContent = "YOUR TURN"; turnIndicator.style.color = "var(--win)";
-            playerInput.disabled = false; submitBtn.disabled = false; playerInput.focus();
-            setSystemMessage(game.lastMessage || "awaiting input...", false);
-            startTimer();
-        } else {
-            turnIndicator.textContent = "OPPONENT'S TURN"; turnIndicator.style.color = "var(--loss)";
-            playerInput.disabled = true; submitBtn.disabled = true;
-            setSystemMessage(game.lastMessage || "waiting for opponent...", false);
-            stopTimer();
-        }
-    }
-    
-    statusBox.textContent = game.currentLetter ? game.currentLetter.toUpperCase() : "ANY";
-    currentLetter = game.currentLetter || '';
-}
-
-bindFastTap(submitBtn, handleMoveWrapper);
-playerInput.addEventListener('keypress', (e) => { 
-    if (e.key === 'Enter') {
-        playSound(clickSound);
-        handleMoveWrapper(); 
-    }
-});
-
-async function handleMoveWrapper() {
-    if (isMultiplayer && !isMyTurn) return;
-    
-    const inputName = playerInput.value.toLowerCase().trim();
-    playerInput.value = '';
-    if (!inputName) return;
-
-    if (currentLetter !== '' && inputName.charAt(0) !== currentLetter) {
-        punishLogic(`must start with '${currentLetter.toUpperCase()}'.`); return;
-    }
-
-    clearInterval(turnTimer);
-    playerInput.disabled = true; submitBtn.disabled = true;
-    startVerifying(inputName);
-
-    let gameData = null;
-    let isRanked = true;
-    if (isMultiplayer) {
-        const snap = await gameRef.once('value'); gameData = snap.val();
-        isRanked = gameData.isRanked !== false;
-        
-        // security update: push move to queue instead of processing and verifying locally
-        db.ref(`games/${currentGameId}/moves_queue`).push({
-            action: 'move',
-            inputName: inputName,
-            uid: currentUser.uid,
-            timestamp: firebase.database.ServerValue.TIMESTAMP
-        });
-        return; 
-    }
-
-    let targetSearchQuery = inputName;
+    let targetSearchQuery = typed;
     let matchedIdentifier = null;
-    const inputParts = inputName.split(/\s+/);
+    const inputParts = typed.split(/\s+/);
     const isInitialInput = inputParts.length >= 2 && inputParts[0].replace(/\./g, '').length === 1;
-    
-    if (currentMode === 'easy') {
-        const matchedCatalogPlayers = playersCatalog.filter(p => {
+
+    if (mode === 'easy') {
+        const matched = playersCatalog.filter(p => {
             const pName = p.unique_name || p.name;
-            if (pName === inputName || p.full_name === inputName) return true;
-            
-           const catParts = pName.split(/\s+/);
+            if (pName === typed || p.full_name === typed) return true;
+
+            const catParts = pName.split(/\s+/);
             if (catParts.length >= 2 && inputParts.length >= 2) {
                 const inputGiven = inputParts.slice(0, -1).join(' ').replace(/\./g, '');
                 const inputSurname = inputParts[inputParts.length - 1];
                 const catGiven = catParts.slice(0, -1).join(' ');
                 const catSurname = catParts[catParts.length - 1];
-                
                 if (catSurname === inputSurname && catGiven.startsWith(inputGiven)) {
-                    if (isMultiplayer && gameData?.usedPlayers?.[pName]) return false;
-                    if (!isMultiplayer && usedPlayers.has(pName)) return false;
-                    return true;
+                    return !isUsed(pName);
                 }
             }
             return false;
         });
 
-        if (matchedCatalogPlayers.length > 1) {
-            const exactMatch = matchedCatalogPlayers.find(p => (p.unique_name || p.name) === inputName || p.full_name === inputName);
-            if (exactMatch) {
-                targetSearchQuery = exactMatch.unique_name || exactMatch.name;
-                matchedIdentifier = exactMatch.identifier || null;
+        if (matched.length > 1) {
+            const exact = matched.find(p => (p.unique_name || p.name) === typed || p.full_name === typed);
+            if (exact) {
+                targetSearchQuery = exact.unique_name || exact.name;
+                matchedIdentifier = exact.identifier || null;
             } else {
-                const surname = inputName.split(/\s+/).pop();
-                askToClarify(`several players match '${inputName}'. spell out the first name (e.g. a full given name + ${surname}) and play on.`);
-                return;
+                const surname = inputParts[inputParts.length - 1];
+                return { clarify: `several players match '${typed}'. spell out the first name (e.g. a full given name + ${surname}) and play on.` };
             }
-        } else if (matchedCatalogPlayers.length === 1) {
-            targetSearchQuery = matchedCatalogPlayers[0].unique_name || matchedCatalogPlayers[0].name;
-            matchedIdentifier = matchedCatalogPlayers[0].identifier || null;
+        } else if (matched.length === 1) {
+            targetSearchQuery = matched[0].unique_name || matched[0].name;
+            matchedIdentifier = matched[0].identifier || null;
         }
-    } else {
-        if (currentMode !== 'easy' && (inputParts.length < 2 || inputParts[0].length === 1)) {
-            askToClarify(`${currentMode} mode needs the full first name — spell out the given name and try again (no life lost).`);
-            return;
-        }
+    } else if (inputParts.length < 2 || inputParts[0].length === 1) {
+        return { clarify: `${mode} mode needs the full first name — spell out the given name and try again (no life lost).` };
     }
 
-    const wikiData = await resolveFullName(targetSearchQuery);
+    const wikiData = await resolveFullName(targetSearchQuery, false, mode);
     const trueFullName = wikiData.resolved;
     const extract = wikiData.extract;
 
-    if (!isMultiplayer && usedPlayers.has(trueFullName)) { punishLogic(`${trueFullName.toUpperCase()} already used.`); return; }
-    if (isMultiplayer && gameData && gameData.usedPlayers && gameData.usedPlayers[trueFullName]) { punishLogic(`${trueFullName.toUpperCase()} already used.`); return; }
+    if (isUsed(trueFullName)) return { ok: false, reason: `${trueFullName.toUpperCase()} already used.` };
+
     if (!extract || !extract.toLowerCase().includes("cricket")) {
-        if (!isMultiplayer && currentMode === 'easy' && isInitialInput) {
-            askToClarify(`couldn't pin down '${inputName}' from just the initial — type the full first name (e.g. the given name spelled out + ${inputParts[inputParts.length - 1]}).`);
-            return;
+        if (mode === 'easy' && isInitialInput) {
+            return { clarify: `couldn't pin down '${typed}' from just the initial — type the full first name (e.g. the given name spelled out + ${inputParts[inputParts.length - 1]}).` };
         }
-        punishLogic(`could not verify '${inputName}' as a cricketer.`);
-        return;
+        return { ok: false, reason: `could not verify '${typed}' as a cricketer.` };
     }
 
     const demo = scanDemographics(extract);
 
-    if (!isMultiplayer) {
-        if (currentCategory !== 'general' && !demoMatchesCategory(demo, currentCategory)) {
-            punishLogic(`'${inputName}' doesn't qualify for the ${currentCategory} category.`);
-            return;
-        }
-        if (currentMode === 'hard' && !isFullBirthName(inputName, trueFullName)) {
-            punishLogic(`hard mode: type the complete name — all given names spelled out.`);
-            return;
-        }
+    if (category !== 'general' && !demoMatchesCategory(demo, category)) {
+        return { ok: false, reason: `'${typed}' doesn't qualify for the ${CATEGORY_LABELS[category].toLowerCase()} category.` };
+    }
+    if (mode === 'hard' && !isFullBirthName(typed, trueFullName)) {
+        return { ok: false, reason: `hard mode: type the complete name — all given names spelled out.` };
     }
 
     if (!matchedIdentifier) {
         const found = playersCatalog.find(p =>
-            (p.unique_name || p.name) === targetSearchQuery || p.name === inputName);
+            (p.unique_name || p.name) === targetSearchQuery || p.name === typed);
         matchedIdentifier = found ? found.identifier : null;
     }
     cachePlayerMeta(matchedIdentifier, demo, estimateEra(extract));
 
+    return { ok: true, resolved: trueFullName, extract, demo };
+}
+
+// ===================== INPUT =====================
+bindFastTap(submitBtn, handleMoveWrapper);
+playerInput.addEventListener('keypress', (e) => {
+    if (e.key === 'Enter') {
+        playSound(clickSound);
+        handleMoveWrapper();
+    }
+});
+
+async function handleMoveWrapper() {
+    const typed = playerInput.value.toLowerCase().replace(/\s+/g, ' ').trim();
+    playerInput.value = '';
+    if (!typed) return;
+    const chain = toChainName(typed);
+
+    if (isMultiplayer) return mpSubmit(typed, chain);
+
+    if (!chain) { punishLogic(`'${typed}' isn't a name.`); return; }
+    if (currentLetter !== '' && chain.charAt(0) !== currentLetter) {
+        punishLogic(`must start with '${currentLetter.toUpperCase()}'.`); return;
+    }
+
+    clearInterval(turnTimer);
+    playerInput.disabled = true; submitBtn.disabled = true;
+    startVerifying(typed);
+
+    const v = await verifyMove(typed, {
+        mode: currentMode,
+        category: currentCategory,
+        isUsed: n => usedPlayers.has(n)
+    });
+
+    if (v.clarify) { askToClarify(v.clarify); return; }
+    if (!v.ok) { punishLogic(v.reason); return; }
+
     stopVerifying();
     playSound(correctSound);
-    
-    const earnedCP = isRanked ? await awardCP(extract, demo) : 0;
+    const earnedCP = await awardCP(v.extract, v.demo);
 
-    if (!isMultiplayer) {
-        usedPlayers.add(trueFullName);
-        currentLetter = getLastLetterOfSurname(inputName);
-        statusBox.textContent = currentLetter.toUpperCase();
-        score++; scoreEl.textContent = score;
-        renderFeedItem(inputName, extract, true, earnedCP);
+    usedPlayers.add(v.resolved);
+    currentLetter = lastLetterOf(chain);
+    statusBox.textContent = currentLetter.toUpperCase();
+    score++; scoreEl.textContent = score;
+    renderFeedItem({ name: typed, text: v.extract, who: 'you', cp: earnedCP });
+    addCareerPoints(earnedCP);
 
-        // solo CP persistence: cloud functions aren't required for offline play.
-        // increment the player's CP directly (db rules allow monotonic increase),
-        // so career progression and mode unlocks actually work without a backend.
-        if (currentUser && earnedCP > 0) {
-            db.ref(`users/${currentUser.uid}/cp`).transaction(cur => (cur || 0) + earnedCP)
-                .catch(e => console.warn('[engine] offline cp write failed:', e));
-        }
-
-        saveOfflineState();
-        setTimeout(computerTurn, 1000);
-    }
+    saveOfflineState();
+    setTimeout(computerTurn, 1000);
 }
 
 async function punishLogic(reason) {
     playSound(wrongSound);
-    if (!isMultiplayer) {
-        lives--;
-        updateLivesDisplay();
-        if (lives <= 0) {
-            setSystemMessage(`// ${reason} out of lives.`, true);
-            triggerGameOver(false, null);
-        } else {
-            setSystemMessage(`strike! ${reason}`, true);
-            playerInput.disabled = false; submitBtn.disabled = false; playerInput.focus();
-            saveOfflineState();
-            startTimer(); 
-        }
+    lives--;
+    updateLivesDisplay();
+    if (lives <= 0) {
+        setSystemMessage(`${reason} out of lives.`, true);
+        triggerGameOver();
+    } else {
+        setSystemMessage(`strike! ${reason}`, true);
+        playerInput.disabled = false; submitBtn.disabled = false; playerInput.focus();
+        saveOfflineState();
+        startTimer();
     }
 }
 
-// non-penalizing re-prompt: used in easy mode when the input is merely
-// under-specified (e.g. "a sharma" matches several players). no life is lost
-// and the turn is not forfeited — the player just clarifies and plays on.
+// non-penalizing re-prompt for under-specified input (e.g. "a sharma" matches
+// several players). no life lost and the turn isn't forfeited. online, the
+// shared turn clock keeps running.
 function askToClarify(reason) {
     playSound(clickSound);
     setSystemMessage(reason, false);
     playerInput.disabled = false; submitBtn.disabled = false; playerInput.focus();
-    resumeTimer();
+    if (!isMultiplayer) resumeTimer();
 }
 
-function renderFeedItem(displayName, extract, isMe, cpEarned) {
+// ===================== FEED & MESSAGES =====================
+function renderFeedItem({ name, text, who, cp = 0, badge = null }) {
     const div = document.createElement('div');
-    div.className = `feed-item ${isMe ? 'player' : (isMultiplayer ? 'opponent' : 'cpu')}`;
-    
-    const demo = scanDemographics(extract);
-    const summaryText = extract ? extract.split('\n')[0] : `${displayName.toUpperCase()} is a professional cricketer recognized in the competitive sports registry.`;
-    const badgeLabel = demo.isIntl ? '<span class="badge intl">intl</span>'
-        : (demo.isDomestic ? '<span class="badge">domestic</span>'
-        : '<span class="badge">cricketer</span>');
-    const summaryHtml = `<div class="player-badges">${badgeLabel}</div><div class="player-summary">${summaryText}</div>`;
-    
-    let cpText = isMe && cpEarned > 0 ? `<div class="feed-earned-cp">+${cpEarned} CP</div>` : `<div></div>`;
+    const cls = who === 'you' ? 'player' : (who === 'opp' ? 'opponent' : 'cpu');
+    div.className = `feed-item ${cls}`;
 
-    div.innerHTML = `<div class="feed-header"><div class="feed-meta"><span>${isMe ? 'you' : (isMultiplayer ? 'opponent' : 'cpu')}</span>${cpText}</div><div class="feed-name">${displayName.toUpperCase()}</div></div><div class="feed-details">${summaryHtml}</div>`;
+    let kind = badge;
+    if (!kind) kind = badgeFor(scanDemographics(text));
+    const badgeHtml = kind === 'intl'
+        ? '<span class="badge intl">intl</span>'
+        : `<span class="badge">${kind === 'domestic' ? 'domestic' : 'cricketer'}</span>`;
+
+    const summaryText = text
+        ? String(text).split('\n')[0]
+        : `${String(name).toUpperCase()} is a professional cricketer recognized in the competitive sports registry.`;
+    const label = who === 'you' ? 'you' : (who === 'opp' ? oppName() : 'cpu');
+    const cpHtml = who === 'you' && cp > 0 ? `<div class="feed-earned-cp">+${cp} CP</div>` : `<div></div>`;
+
+    // everything from the network or the other player is escaped before it's shown
+    div.innerHTML =
+        `<div class="feed-header"><div class="feed-meta"><span>${escapeHtml(label)}</span>${cpHtml}</div>` +
+        `<div class="feed-name">${escapeHtml(String(name).toUpperCase())}</div></div>` +
+        `<div class="feed-details"><div class="player-badges">${badgeHtml}</div>` +
+        `<div class="player-summary">${escapeHtml(summaryText)}</div></div>`;
     chainList.prepend(div);
     while (chainList.children.length > 2) chainList.removeChild(chainList.lastChild);
 }
 
 function setSystemMessage(msg, isError = true) {
     stopVerifying();
+    clearTimeout(messageResetTimer);
     messageEl.style.color = isError ? "var(--loss)" : "var(--accent)";
     messageEl.textContent = `// ${msg}`;
-    setTimeout(() => {
+    messageResetTimer = setTimeout(() => {
         if (!isMultiplayer && lives <= 0) return;
+        if (isMultiplayer && mp.finished) return;
         messageEl.style.color = "var(--text-dim)";
-        messageEl.textContent = (isMyTurn || !isMultiplayer) && document.getElementById('player-input').disabled === false ? "awaiting input..." : "system ready...";
+        messageEl.textContent = playerInput.disabled === false ? "awaiting input..." : "system ready...";
     }, 4000);
 }
 
 function getLastLetterOfSurname(name) {
-    const parts = name.trim().split(' ');
-    return parts[parts.length - 1].slice(-1);
+    return lastLetterOf(name);
 }
 
 function scanDemographics(extract) {
     if (!extract) return { isIntl: false, isWomen: false, isMen: false, isDomestic: false };
     const l = extract.toLowerCase();
 
-    // International signals. Phrase-based and word-bounded to avoid the old
-    // false positives: "represented Assam" / "Ranji squad" (domestic) and
-    // "Odisha" (which literally contains "odi").
+    // phrase-based and word-bounded to avoid false positives like "represented
+    // Assam" / "Ranji squad" (domestic) and "Odisha" (which contains "odi")
     const isIntl =
         l.includes('international') ||
         l.includes('test match') ||
@@ -1869,15 +1569,12 @@ function scanDemographics(extract) {
         /\bt20is?\b/.test(l) ||
         /\btests?\b/.test(l);
 
-    // Positive domestic evidence — only meaningful when NOT international, since
-    // international players play these competitions too. Lets the badge say
-    // "domestic" from real evidence instead of merely "no intl keyword found".
     const domesticPhrases = ['first-class', 'list a', 'ranji', 'vijay hazare',
         'syed mushtaq ali', 'duleep', 'deodhar', 'county championship',
         'sheffield shield', 'plunket shield', 'domestic cricket', 'big bash', 'super smash'];
     const isDomestic = !isIntl && domesticPhrases.some(p => l.includes(p));
 
-    const isWomen = /\b(she|her)\b/i.test(l) || l.includes("women's") || l.includes("women\u2019s");
+    const isWomen = /\b(she|her)\b/i.test(l) || l.includes("women's") || l.includes("women’s");
     const isMen = /\b(he|his)\b/i.test(l) || l.includes("men's");
 
     return { isIntl, isWomen, isMen, isDomestic };
@@ -1890,25 +1587,26 @@ function getNameFormats(trueFullName, isUnresolvedAbbrev = false) {
     let sIdx = parts.length - 1;
     if (parts.length >= 3 && ['de', 'van', 'le', 'du', 'von', 'mac', 'mc', 'da', 'di'].includes(parts[parts.length - 2].toLowerCase())) sIdx = parts.length - 2;
     if (parts.length >= 4 && parts[parts.length - 3].toLowerCase() === 'van' && ['der', 'den'].includes(parts[parts.length - 2].toLowerCase())) sIdx = parts.length - 3;
-    
+
     const surname = parts.slice(sIdx).join(' ').toLowerCase();
     const rawGiven = parts.slice(0, sIdx).map(n => n.toLowerCase());
     const givenNames = [];
-    
-    rawGiven.forEach(n => { 
+
+    rawGiven.forEach(n => {
         if (isUnresolvedAbbrev && n.length <= 3 && !/[aeiouy]/.test(n)) {
-            givenNames.push(...n.split('')); 
+            givenNames.push(...n.split(''));
         } else {
             givenNames.push(n);
         }
     });
-    
+
     const full = `${givenNames.join(' ')} ${surname}`;
     const initials = `${givenNames.map(n => n[0]).join('')} ${surname}`;
-    
+
     return { full, initials, givenNames, isMulti: givenNames.length > 1 };
 }
 
+// ===================== EXIT GAME =====================
 const topExitBtn = document.getElementById('exit-game-btn');
 const exitConfirmModal = document.getElementById('exit-confirm-modal');
 const exitNoBtn = document.getElementById('exit-no-btn');
@@ -1922,13 +1620,12 @@ function performOfflineExit() {
 if (topExitBtn) {
     topExitBtn.addEventListener('click', () => {
         playSound(clickSound);
-        if (isMultiplayer && gameRef && currentUser) {
-            // multiplayer: push forfeit intent to the server queue, then leave
-            db.ref(`games/${currentGameId}/moves_queue`).push({
-                action: 'forfeit',
-                uid: currentUser.uid,
-                timestamp: firebase.database.ServerValue.TIMESTAMP
-            });
+        if (isMultiplayer) {
+            const g = mp.state;
+            if (g && !mp.finished && (g.status === 'playing' || g.status === 'revive')) {
+                leaveConfirmModal.classList.remove('hide-element');
+                return;
+            }
             returnToMainMenu();
             return;
         }
@@ -1955,9 +1652,10 @@ if (exitConfirmModal) exitConfirmModal.addEventListener('click', (e) => {
     if (e.target === exitConfirmModal) exitConfirmModal.classList.add('hide-element');
 });
 
-async function resolveFullName(queryName, fast = false) {
+// ===================== NAME LOOKUP =====================
+async function resolveFullName(queryName, fast = false, mode = currentMode) {
     const fetchWiki = async (q) => (await fetch(`https://en.wikipedia.org/w/api.php?action=query&origin=*&format=json&generator=search&gsrsearch=${q}&gsrlimit=10&prop=extracts&exintro=1&explaintext=1`)).json();
-    
+
     const queryNameLower = queryName.trim().toLowerCase();
     const queryParts = queryNameLower.split(/\s+/);
     const querySurname = queryParts[queryParts.length - 1];
@@ -1966,42 +1664,38 @@ async function resolveFullName(queryName, fast = false) {
     try {
         let searchString1 = `intitle:"${queryName}" cricketer`;
         let searchString2 = `${queryName} cricketer`;
-        
-        if (currentMode === 'easy' && queryParts.length >= 2 && queryGiven.length <= 2) {
+
+        if (mode === 'easy' && queryParts.length >= 2 && queryGiven.length <= 2) {
             searchString1 = `intitle:"${querySurname}" cricketer`;
             searchString2 = `${querySurname} cricketer`;
         }
 
         let data = await fetchWiki(encodeURIComponent(searchString1));
         let pages = data.query && data.query.pages ? Object.values(data.query.pages) : [];
-        if (pages.length === 0) { 
-            data = await fetchWiki(encodeURIComponent(searchString2)); 
-            pages = data.query && data.query.pages ? Object.values(data.query.pages) : []; 
+        if (pages.length === 0) {
+            data = await fetchWiki(encodeURIComponent(searchString2));
+            pages = data.query && data.query.pages ? Object.values(data.query.pages) : [];
         }
 
         // Object.values orders by pageid, not search relevance — restore the
-        // generator's ranking so the most prominent cricketer (e.g. Ajinkya
-        // Rahane for "a rahane") is considered first instead of an arbitrary one.
+        // generator's ranking so the most prominent cricketer is considered first
         pages.sort((a, b) => (a.index || 0) - (b.index || 0));
-        
-        // strips accents AND punctuation (apostrophes/hyphens/dots) so
-        // "d'arcy" matches "darcy", "o'brien" matches "obrien", etc.
-        const normName = s => (s || '').normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/['\u2019.\-]/g, "").toLowerCase();
-        // collapses a whole name to bare alphanumerics (drops spaces, hyphens,
-        // particles) so "Naveen-ul-Haq" == "naveen ul haq", "Jean-Paul" == "jean paul".
-        const normFull = s => (s || '').normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+
+        // strips accents AND punctuation so "d'arcy" matches "darcy" etc.
+        const normName = s => (s || '').normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/['’.\-]/g, "").toLowerCase();
+        // collapses a whole name to bare alphanumerics ("Naveen-ul-Haq" == "naveen ul haq")
+        const normFull = s => (s || '').normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
         const queryFull = normFull(queryName);
 
-        for (let pageData of pages) {
+        for (const pageData of pages) {
             const titleLower = pageData.title.toLowerCase();
             if (titleLower.includes("(disambiguation)") || titleLower.includes("(name)") || titleLower.includes("(surname)")) continue;
 
             const extract = pageData.extract || "";
             const extractLower = extract.toLowerCase();
 
-            // Skip disambiguation and name/surname articles — even when their
-            // "Notable people" list mentions cricket (e.g. "Tsotsobe is a South
-            // African Xhosa surname. Notable people with the surname include:").
+            // skip disambiguation and name/surname articles, even when their
+            // "Notable people" list mentions cricket
             if (extractLower.includes("may refer to") ||
                 extractLower.includes("is a disambiguation page") ||
                 /\bis a[n]? [\w\s'-]*?(given name|surname|family name|unisex name)\b/.test(extractLower) ||
@@ -2023,11 +1717,9 @@ async function resolveFullName(queryName, fast = false) {
             const normQueryGiven = normName(queryGiven);
             const titleFull = normFull(title);
 
-            // (a) full-name match ignoring spaces/hyphens (handles particle names
-            //     like Naveen-ul-Haq, and full names like "Naveen-ul-Haq Murid").
+            // (a) full-name match ignoring spaces/hyphens
             const fullMatch = titleFull === queryFull || (queryFull.length >= 8 && titleFull.startsWith(queryFull));
-            // (b) surname + given-initial match. requires a non-empty given name so
-            //     bare single-token pages (surname articles) can't match on "".
+            // (b) surname + given-initial match (needs a non-empty given name)
             const surnameGivenMatch = normTitleSurname === normQuerySurname && normTitleGiven !== '' &&
                 (normTitleGiven.startsWith(normQueryGiven) || normQueryGiven.startsWith(normTitleGiven));
 
@@ -2038,13 +1730,11 @@ async function resolveFullName(queryName, fast = false) {
         }
 
         // the espncricinfo proxy (via allorigins) is slow and can hang; skip it
-        // in fast mode so the cpu's per-attempt budget isn't wasted on it.
+        // in fast mode so the cpu's per-attempt budget isn't wasted on it
         if (!fast) try {
             const ciSearchUrl = `https://search.espncricinfo.com/ci/content/site/search.html?search=${encodeURIComponent(queryName)}&type=player`;
             const proxyUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(ciSearchUrl)}`;
-            
-            // bound the flaky public proxy: abort after 5s so it fails fast
-            // instead of hanging the human verification path.
+
             const ciController = new AbortController();
             const ciTimer = setTimeout(() => ciController.abort(), 5000);
             let ciResponse;
@@ -2056,7 +1746,7 @@ async function resolveFullName(queryName, fast = false) {
             if (ciResponse.ok) {
                 const ciData = await ciResponse.json();
                 const htmlText = ciData.contents.toLowerCase();
-                
+
                 if (htmlText.includes("player-style") || htmlText.includes("class=\"player-name\"")) {
                     console.log(`[engine] ${queryName} verified via espncricinfo fallback.`);
                     const syntheticExtract = `${queryName} is a verified cricketer verified via the espncricinfo database fallback.`;
@@ -2067,13 +1757,749 @@ async function resolveFullName(queryName, fast = false) {
             console.warn("[engine] cricinfo fallback ping failed:", ciErr);
         }
 
-    } catch (e) { 
-        console.error("[engine] wiki fetch error:", e); 
+    } catch (e) {
+        console.error("[engine] wiki fetch error:", e);
     }
-    
+
     return { resolved: queryNameLower, extract: null, isUnresolved: true };
 }
 
-// initial mode-lock state — runs after all const definitions are initialized,
-// so it can't hit the temporal-dead-zone. Firebase CP re-applies on load.
+// =====================================================================
+// ===================== ONLINE PLAY ===================================
+// =====================================================================
+// Match flow, as written to games/{id}:
+//   waiting  — p1 created it and is in the lobby
+//   playing  — p2 joined; p1 moves first
+//   revive   — the player whose turn it is hit 0 lives and may watch an ad
+//   finished — someone conceded, ran out, or was idle past CLAIM_AFTER_MS
+//
+// Every client writes only its own moves, strikes and timeouts. If the other
+// player goes quiet, CLAIM_AFTER_MS after their turn began you may take a life
+// and the turn from them; the rules check the clock on the server.
+
+function oppName() {
+    const g = mp.state;
+    return (g && mp.opp && g[mp.opp] && g[mp.opp].name) || 'opponent';
+}
+
+// ---------- lobby ui ----------
+function resetLobbyUi() {
+    lobbyBusy = false;
+    findMatchBtn.disabled = false;
+    findMatchBtn.textContent = 'Find match';
+    btnCreatePrivate.disabled = false;
+    btnCreatePrivate.textContent = 'Create private room';
+    btnJoinPrivate.disabled = false;
+    privateCodeDisplay.classList.add('hide-element');
+    privateCodeDisplay.textContent = '';
+    lobbyStatus.textContent = '';
+    updatePrivateDesc();
+}
+
+function updatePrivateDesc() {
+    if (!privateDesc) return;
+    const mode = difficultyDesc[currentMode] ? currentMode : 'easy';
+    const cat = CATEGORY_LABELS[currentCategory] || 'General';
+    privateDesc.textContent = `Plays your Settings: ${mode.charAt(0).toUpperCase() + mode.slice(1)} · ${cat}. No CP — just bragging rights.`;
+}
+
+function newGamePayload(isRanked, mode, category) {
+    return {
+        createdAt: TS,
+        isRanked,
+        mode,
+        category,
+        status: 'waiting',
+        p1: { uid: currentUser.uid, name: myFirstName(), lives: 3, revives: 0 },
+        moveCount: 0
+    };
+}
+
+function indexMyGame(gameId, on) {
+    if (!currentUser) return;
+    const ref = db.ref(`users/${currentUser.uid}/games/${gameId}`);
+    (on ? ref.set(true) : ref.remove()).catch(() => {});
+}
+
+// ---------- ranked matchmaking ----------
+findMatchBtn.addEventListener('click', async () => {
+    playSound(clickSound);
+    if (hosting && hosting.kind === 'ranked') {
+        await cancelHosting('concede');
+        resetLobbyUi();
+        lobbyStatus.textContent = 'search cancelled.';
+        return;
+    }
+    if (lobbyBusy || hosting) return;
+    startRankedSearch();
+});
+
+async function startRankedSearch() {
+    lobbyBusy = true;
+    btnCreatePrivate.disabled = true;
+    btnJoinPrivate.disabled = true;
+    findMatchBtn.disabled = true;
+    findMatchBtn.textContent = 'Searching…';
+    lobbyStatus.textContent = 'looking for an opponent…';
+    try {
+        await findRankedMatch(3);
+    } catch (e) {
+        console.warn('[online] matchmaking failed:', e);
+        await cancelHosting('concede');
+        resetLobbyUi();
+        lobbyStatus.textContent = "couldn't reach the matchmaker — check your connection and try again.";
+    } finally {
+        lobbyBusy = false;
+    }
+}
+
+// either claims the waiting host's match (returns its id) or posts ours (returns null)
+async function pairOrPost(myGameId) {
+    let claimed = null;
+    const result = await db.ref('ranked_lobby').transaction(cur => {
+        claimed = null;
+        if (cur && cur.gameId && cur.hostUid !== currentUser.uid &&
+            serverNow() - (cur.createdAt || 0) < LOBBY_TTL_MS) {
+            claimed = cur.gameId;
+            return null;
+        }
+        return { gameId: myGameId, hostUid: currentUser.uid, createdAt: TS };
+    });
+    if (!result.committed) throw new Error('lobby transaction aborted');
+    return claimed;
+}
+
+async function findRankedMatch(triesLeft) {
+    // create our match first, so whoever finds us in the lobby can join at once
+    const myRef = db.ref('games').push();
+    await myRef.set(newGamePayload(true, 'easy', 'general'));
+    indexMyGame(myRef.key, true);
+
+    const claimed = await pairOrPost(myRef.key);
+    if (claimed) {
+        await myRef.remove().catch(() => {});
+        indexMyGame(myRef.key, false);
+        if (await joinGame(claimed)) return;
+        if (triesLeft > 1) return findRankedMatch(triesLeft - 1);
+        throw new Error('no joinable opponent');
+    }
+    hostAndWait(myRef, 'ranked', null);
+}
+
+// a waiting host re-posts itself so the lobby entry never goes stale — and if
+// another host is waiting too, joins them instead
+async function refreshLobbyEntry() {
+    const h = hosting;
+    if (!h || h.kind !== 'ranked' || h.refreshing) return;
+    h.refreshing = true;
+    try {
+        const claimed = await pairOrPost(h.gameId);
+        if (claimed && hosting === h) {
+            const outcome = await cancelHosting('play');
+            if (outcome === 'cancelled' && !(await joinGame(claimed))) {
+                resetLobbyUi();
+                startRankedSearch();
+            }
+        }
+    } catch (e) {
+        console.warn('[online] lobby refresh failed:', e);
+    } finally {
+        h.refreshing = false;
+    }
+}
+
+function clearMyLobbyEntry(gameId) {
+    db.ref('ranked_lobby').transaction(cur => (cur && cur.gameId === gameId) ? null : undefined)
+        .catch(() => {});
+}
+
+// ---------- private rooms ----------
+btnCreatePrivate.addEventListener('click', async () => {
+    playSound(clickSound);
+    if (hosting && hosting.kind === 'private') {
+        await cancelHosting('concede');
+        resetLobbyUi();
+        lobbyStatus.textContent = 'room closed.';
+        return;
+    }
+    if (lobbyBusy || hosting) return;
+    createPrivateRoom();
+});
+
+async function createPrivateRoom() {
+    lobbyBusy = true;
+    findMatchBtn.disabled = true;
+    btnCreatePrivate.disabled = true;
+    btnJoinPrivate.disabled = true;
+    lobbyStatus.textContent = 'creating a room…';
+    try {
+        const mode = difficultyDesc[currentMode] ? currentMode : 'easy';
+        const cat = isModeUnlocked(currentCategory, totalUserCP) && categoryDesc[currentCategory] ? currentCategory : 'general';
+        const ref = db.ref('games').push();
+        await ref.set(newGamePayload(false, mode, cat));
+        indexMyGame(ref.key, true);
+
+        let code = null;
+        for (let i = 0; i < 8 && !code; i++) {
+            const c = String(Math.floor(1000 + Math.random() * 9000));
+            const r = await db.ref(`rooms/${c}`).transaction(cur => {
+                if (cur && serverNow() - (cur.createdAt || 0) < ROOM_TTL_MS) return; // taken
+                return { gameId: ref.key, hostUid: currentUser.uid, createdAt: TS };
+            });
+            if (r.committed) code = c;
+        }
+        if (!code) {
+            await ref.remove().catch(() => {});
+            indexMyGame(ref.key, false);
+            throw new Error('no free room code');
+        }
+        hostAndWait(ref, 'private', code);
+    } catch (e) {
+        console.warn('[online] room creation failed:', e);
+        resetLobbyUi();
+        lobbyStatus.textContent = "couldn't create a room — try again.";
+    } finally {
+        lobbyBusy = false;
+    }
+}
+
+btnJoinPrivate.addEventListener('click', async () => {
+    playSound(clickSound);
+    const code = privateCodeInput.value.trim();
+    if (!/^\d{4}$/.test(code)) { lobbyStatus.textContent = 'enter the 4-digit code.'; return; }
+    if (hosting) { lobbyStatus.textContent = 'cancel your own search or room first.'; return; }
+    if (lobbyBusy) return;
+
+    lobbyBusy = true;
+    btnJoinPrivate.disabled = true;
+    lobbyStatus.textContent = `looking for room ${code}…`;
+    try {
+        const snap = await db.ref(`rooms/${code}`).once('value');
+        const room = snap.val();
+        if (!room || serverNow() - (room.createdAt || 0) > ROOM_TTL_MS) throw new Error('no room');
+        if (room.hostUid === currentUser.uid) {
+            lobbyStatus.textContent = "that's your own room — send the code to a friend.";
+            return;
+        }
+        if (!(await joinGame(room.gameId))) throw new Error('room full');
+        privateCodeInput.value = '';
+    } catch (e) {
+        lobbyStatus.textContent = 'room not found, expired, or already full.';
+    } finally {
+        lobbyBusy = false;
+        btnJoinPrivate.disabled = false;
+    }
+});
+
+// ---------- hosting ----------
+function hostAndWait(ref, kind, code) {
+    const gameId = ref.key;
+    const h = { gameId, ref, kind, code, refreshTimer: null, onValue: null, refreshing: false };
+    hosting = h;
+
+    // if we vanish while still waiting, don't leave a dead match behind
+    ref.onDisconnect().remove();
+    if (code) db.ref(`rooms/${code}`).onDisconnect().remove();
+
+    if (kind === 'ranked') {
+        findMatchBtn.textContent = 'Cancel search';
+        findMatchBtn.disabled = false;
+        lobbyStatus.textContent = 'waiting for an opponent…';
+        h.refreshTimer = setInterval(refreshLobbyEntry, LOBBY_REFRESH_MS);
+    } else {
+        btnCreatePrivate.textContent = 'Cancel room';
+        btnCreatePrivate.disabled = false;
+        findMatchBtn.disabled = true;
+        privateCodeDisplay.classList.remove('hide-element');
+        privateCodeDisplay.innerHTML = `room code: <span>${code}</span>`;
+        lobbyStatus.textContent = 'send the code to your friend…';
+    }
+
+    h.onValue = ref.on('value', snap => {
+        const g = snap.val();
+        if (!g || g.status !== 'playing' || hosting !== h) return;
+        releaseHosting(h);
+        startMatch(gameId);
+    }, err => console.warn('[online] host listener closed:', err));
+}
+
+// stop waiting but keep the match itself (it just started)
+function releaseHosting(h) {
+    if (hosting === h) hosting = null;
+    clearInterval(h.refreshTimer);
+    if (h.onValue) h.ref.off('value', h.onValue);
+    h.ref.onDisconnect().cancel();
+    if (h.code) {
+        db.ref(`rooms/${h.code}`).onDisconnect().cancel();
+        db.ref(`rooms/${h.code}`).remove().catch(() => {});
+    }
+    if (h.kind === 'ranked') clearMyLobbyEntry(h.gameId);
+}
+
+// stop waiting and delete our match. if someone joined at the last moment the
+// delete is refused: onJoined 'concede' hands them the win, 'play' starts it.
+// resolves 'cancelled', 'conceded', or 'playing'.
+async function cancelHosting(onJoined = 'concede') {
+    const h = hosting;
+    if (!h) return 'cancelled';
+    releaseHosting(h);
+    try {
+        await h.ref.remove();
+        indexMyGame(h.gameId, false);
+        return 'cancelled';
+    } catch (e) {
+        const snap = await h.ref.once('value').catch(() => null);
+        const g = snap && snap.val();
+        if (g && g.status === 'playing' && g.p2) {
+            if (onJoined === 'play') { startMatch(h.gameId); return 'playing'; }
+            await h.ref.update({ status: 'finished', winner: g.p2.uid, endReason: 'forfeit' }).catch(() => {});
+            return 'conceded';
+        }
+        return 'cancelled';
+    }
+}
+
+// ---------- joining ----------
+async function joinGame(gameId) {
+    const ref = db.ref(`games/${gameId}`);
+    try {
+        const snap = await ref.once('value');
+        const g = snap.val();
+        if (!g || g.status !== 'waiting' || g.p2 || !g.p1 || g.p1.uid === currentUser.uid) return false;
+        await ref.update({
+            p2: { uid: currentUser.uid, name: myFirstName(), lives: 3, revives: 0 },
+            status: 'playing',
+            turn: g.p1.uid,
+            turnStartedAt: TS
+        });
+        indexMyGame(gameId, true);
+        startMatch(gameId);
+        return true;
+    } catch (e) {
+        console.warn('[online] join failed:', e);
+        return false;
+    }
+}
+
+// ---------- the match ----------
+function startMatch(gameId) {
+    detachMatch();
+    Object.assign(mp, blankMatch());
+    isMultiplayer = true;
+    mp.gameId = gameId;
+    mp.ref = db.ref(`games/${gameId}`);
+
+    lobbyView.style.display = 'none';
+    welcomeView.style.display = 'none';
+    gameView.style.display = 'flex';
+    chainList.innerHTML = '';
+    playInputGroup.classList.remove('hide-element');
+    gameOverPanel.classList.add('hide-element');
+    reviveContainer.classList.add('hide-element');
+    btnReturnMain.classList.remove('hide-element');
+    playerInput.value = '';
+    playerInput.disabled = true; submitBtn.disabled = true;
+    opponentLivesEl.classList.remove('hide-element');
+    opponentNameEl.textContent = 'opponent';
+    statusBox.style.color = '';
+    statusBox.textContent = '…';
+    turnIndicator.textContent = 'CONNECTING';
+    turnIndicator.style.color = 'var(--text)';
+    scoreEl.textContent = '0';
+    resetLobbyUi();
+    ensurePlayersCatalog();
+
+    mp.onValue = mp.ref.on('value', snap => renderMatch(snap.val()), err => {
+        console.warn('[online] match listener closed:', err);
+        if (!mp.finished) setSystemMessage('lost the match connection.', true);
+    });
+}
+
+function detachMatch() {
+    if (mp.ref && mp.onValue) mp.ref.off('value', mp.onValue);
+    stopMpClock();
+}
+
+// leave everything online behind without conceding anything (used when going
+// back to the menu, signing out, or deleting the account)
+function leaveOnlineQuietly() {
+    if (hosting) cancelHosting('concede');
+    detachMatch();
+    Object.assign(mp, blankMatch());
+    btnReturnMain.classList.remove('hide-element');
+    opponentLivesEl.classList.add('hide-element');
+}
+
+function renderMatch(g) {
+    if (!currentUser) return;
+    if (!g) {
+        if (!mp.finished) setSystemMessage('this match is no longer available.', true);
+        return;
+    }
+    mp.state = g;
+    mp.me = g.p1 && g.p1.uid === currentUser.uid ? 'p1' : 'p2';
+    mp.opp = mp.me === 'p1' ? 'p2' : 'p1';
+    const me = g[mp.me] || {};
+    const opp = g[mp.opp] || {};
+
+    opponentNameEl.textContent = opp.name || 'opponent';
+    yourLivesEl.textContent = hearts(me.lives);
+    opponentLivesEl.textContent = hearts(opp.lives);
+    scoreEl.textContent = g.moveCount || 0;
+    currentLetter = g.letter || '';
+    if (g.status !== 'finished') {
+        statusBox.style.color = '';
+        statusBox.textContent = currentLetter ? currentLetter.toUpperCase() : 'ANY';
+    }
+
+    renderNewMoves(g);
+    showOpponentEvent(g);
+
+    if (g.status === 'finished') return showMatchResult(g);
+    if (g.status === 'revive') return showReviveState(g);
+    if (g.status === 'playing') return showTurnState(g);
+}
+
+function renderNewMoves(g) {
+    const count = g.moveCount || 0;
+    const all = Object.values(g.moves || {}).sort((a, b) => a.n - b.n);
+
+    // a move we showed optimistically was rejected: rebuild the feed
+    if (count < mp.rendered) {
+        chainList.innerHTML = '';
+        mp.rendered = 0;
+    }
+    if (count <= mp.rendered) return;
+
+    all.filter(m => m.n >= mp.rendered).slice(-2).forEach(m => {
+        const mine = m.uid === currentUser.uid;
+        renderFeedItem({ name: m.name, text: m.summary, who: mine ? 'you' : 'opp', cp: mine ? (m.cp || 0) : 0, badge: m.badge });
+    });
+    mp.rendered = count;
+}
+
+function showOpponentEvent(g) {
+    const ev = g.lastEvent;
+    if (!ev || !ev.at || ev.at <= mp.seenEventAt) return;
+    mp.seenEventAt = ev.at;
+    if (ev.by === currentUser.uid) return; // we already showed our own
+    setSystemMessage(`${oppName()}: ${ev.text}`, false);
+}
+
+// ---------- the shared clock ----------
+// counts down to `deadline` (server time). onExpire fires once at the deadline;
+// onClaim fires once a second after claimAt, the earliest the rules allow a claim.
+function runMpClock(deadline, onExpire, claimAt, onClaim) {
+    stopMpClock();
+    let expired = false;
+    let claimed = false;
+    const tick = () => {
+        const now = serverNow();
+        const secs = Math.max(0, Math.ceil((deadline - now) / 1000));
+        timerDisplay.textContent = secs;
+        timerDisplay.classList.toggle('timer-danger', secs <= 10);
+        if (!expired && now >= deadline) { expired = true; if (onExpire) onExpire(); }
+        if (onClaim && !claimed && now >= claimAt + 1000) { claimed = true; onClaim(); }
+    };
+    tick();
+    mp.clockTimer = setInterval(tick, 500);
+}
+
+function stopMpClock() {
+    if (mp.clockTimer) { clearInterval(mp.clockTimer); mp.clockTimer = null; }
+    timerDisplay.textContent = '--';
+    timerDisplay.classList.remove('timer-danger');
+}
+
+function showTurnState(g) {
+    gameOverPanel.classList.add('hide-element');
+    reviveContainer.classList.add('hide-element');
+    playInputGroup.classList.remove('hide-element');
+
+    const key = `${g.turn}|${g.turnStartedAt}|playing`;
+    if (key === mp.clockKey) return;
+    mp.clockKey = key;
+    mp.submitting = false;
+
+    if (g.turn === currentUser.uid) {
+        turnIndicator.textContent = 'YOUR TURN';
+        turnIndicator.style.color = 'var(--win)';
+        playerInput.disabled = false; submitBtn.disabled = false; playerInput.focus();
+        runMpClock(g.turnStartedAt + TURN_MS, () => {
+            // if a name is mid-verification, mpSubmit settles the timeout afterwards
+            if (!mp.submitting) mpReportOwnTimeout();
+        });
+    } else {
+        stopVerifying();
+        turnIndicator.textContent = `${oppName().toUpperCase()}'S TURN`;
+        turnIndicator.style.color = 'var(--loss)';
+        playerInput.disabled = true; submitBtn.disabled = true;
+        runMpClock(g.turnStartedAt + TURN_MS,
+            () => setSystemMessage(`${oppName()} is out of time…`, false),
+            g.turnStartedAt + CLAIM_AFTER_MS,
+            mpClaimTimeout);
+    }
+}
+
+function showReviveState(g) {
+    const key = `${g.turn}|${g.turnStartedAt}|revive`;
+    if (key === mp.clockKey) return;
+    mp.clockKey = key;
+    mp.submitting = false;
+    stopVerifying();
+    playerInput.disabled = true; submitBtn.disabled = true;
+
+    if (g.turn === currentUser.uid) {
+        const left = MAX_REWARDS - ((g[mp.me] && g[mp.me].revives) || 0);
+        turnIndicator.textContent = 'OUT OF LIVES';
+        turnIndicator.style.color = 'var(--loss)';
+        playInputGroup.classList.add('hide-element');
+        gameOverPanel.classList.remove('hide-element');
+        btnReturnMain.classList.add('hide-element'); // decide first: revive or accept defeat
+        reviveContainer.classList.remove('hide-element');
+        revivesLeftEl.textContent = left;
+        runMpClock(g.turnStartedAt + CLAIM_AFTER_MS, null);
+    } else {
+        turnIndicator.textContent = `${oppName().toUpperCase()} IS OUT`;
+        turnIndicator.style.color = 'var(--accent)';
+        setSystemMessage(`${oppName()} is out of lives — waiting to see if they revive…`, false);
+        runMpClock(g.turnStartedAt + CLAIM_AFTER_MS, null, g.turnStartedAt + CLAIM_AFTER_MS, mpClaimAbandon);
+    }
+}
+
+function showMatchResult(g) {
+    if (mp.finished) return;
+    mp.finished = true;
+    stopMpClock();
+    stopVerifying();
+    playerInput.disabled = true; submitBtn.disabled = true;
+    playInputGroup.classList.add('hide-element');
+    gameOverPanel.classList.remove('hide-element');
+    reviveContainer.classList.add('hide-element');
+    btnReturnMain.classList.remove('hide-element');
+    leaveConfirmModal.classList.add('hide-element');
+
+    const won = g.winner === currentUser.uid;
+    const opp = oppName();
+    turnIndicator.textContent = won ? 'VICTORY' : 'DEFEAT';
+    turnIndicator.style.color = won ? 'var(--win)' : 'var(--loss)';
+    statusBox.textContent = won ? 'WIN' : 'LOSE';
+    statusBox.style.color = won ? 'var(--win)' : 'var(--loss)';
+
+    const reasons = {
+        lives:   won ? `${opp} ran out of lives. you win!` : 'out of lives — match over.',
+        forfeit: won ? `${opp} left the match. you win!` : 'you left the match.',
+        timeout: won ? `${opp} stopped responding. you win!` : 'you ran out of time.',
+        abandon: won ? `${opp} didn't come back. you win!` : 'you ran out of time to revive.'
+    };
+    playSound(won ? correctSound : wrongSound);
+    setSystemMessage(reasons[g.endReason] || (won ? 'you win!' : 'match over.'), !won);
+}
+
+// ---------- your turn ----------
+async function mpSubmit(typed, chain) {
+    const g = mp.state;
+    if (!g || g.status !== 'playing' || g.turn !== currentUser.uid || mp.submitting) return;
+    if (!chain || chain.length < 2) return mpStrike(`'${typed}' isn't a name.`);
+
+    const letter = g.letter || '';
+    if (letter && chain.charAt(0) !== letter) return mpStrike(`must start with '${letter.toUpperCase()}'.`);
+
+    mp.submitting = true;
+    const turnKey = mp.clockKey;
+    playerInput.disabled = true; submitBtn.disabled = true;
+    startVerifying(typed);
+
+    let v;
+    try {
+        v = await verifyMove(typed, {
+            mode: g.mode,
+            category: g.category,
+            isUsed: n => { const s = mp.state; return !!(s && s.moves && s.moves[playerKey(n)]); }
+        });
+    } catch (e) {
+        v = { ok: false, reason: `could not verify '${typed}' as a cricketer.` };
+    }
+
+    // the match may have moved on while we were checking (a claimed timeout)
+    const s = mp.state;
+    if (mp.clockKey !== turnKey || !s || s.turn !== currentUser.uid || s.status !== 'playing') {
+        stopVerifying();
+        mp.submitting = false;
+        return;
+    }
+
+    if (v.clarify) {
+        mp.submitting = false;
+        if (serverNow() >= s.turnStartedAt + TURN_MS) return mpReportOwnTimeout();
+        askToClarify(v.clarify);
+        return;
+    }
+    if (!v.ok) {
+        mp.submitting = false;
+        return mpStrike(v.reason);
+    }
+    await mpCommitMove(chain, v);
+}
+
+async function mpCommitMove(chain, v) {
+    const g = mp.state;
+    const key = playerKey(v.resolved).length >= 2 ? playerKey(v.resolved) : playerKey(chain);
+    const cp = g.isRanked ? await awardCP(v.extract, v.demo) : 0;
+    const n = g.moveCount || 0;
+
+    const updates = {};
+    updates[`moves/${key}`] = {
+        uid: currentUser.uid,
+        name: chain,
+        n,
+        at: TS,
+        summary: summarize(v.extract),
+        badge: badgeFor(v.demo),
+        cp
+    };
+    updates.lastKey = key;
+    updates.moveCount = n + 1;
+    updates.letter = lastLetterOf(chain);
+    updates.turn = g[mp.opp].uid;
+    updates.turnStartedAt = TS;
+
+    try {
+        await mp.ref.update(updates);
+        stopVerifying();
+        playSound(correctSound);
+        if (cp > 0) addCareerPoints(cp);
+        setSystemMessage(cp > 0 ? `+${cp} CP. ${oppName()}'s turn.` : `${oppName()}'s turn.`, false);
+    } catch (e) {
+        console.warn('[online] move rejected:', e);
+        mp.submitting = false;
+        stopVerifying();
+        setSystemMessage("that move didn't land — the match had already moved on.", true);
+        const s = mp.state;
+        if (s && s.status === 'playing' && s.turn === currentUser.uid) {
+            playerInput.disabled = false; submitBtn.disabled = false; playerInput.focus();
+        }
+    }
+}
+
+// one life off for a bad name; you keep the turn with a fresh clock (as in solo)
+async function mpStrike(reason) {
+    const g = mp.state;
+    if (!g || g.turn !== currentUser.uid || g.status !== 'playing') return;
+    playSound(wrongSound);
+    stopVerifying();
+
+    const me = g[mp.me];
+    const left = (me.lives || 0) - 1;
+    const updates = {};
+    updates[`${mp.me}/lives`] = left;
+    updates.turnStartedAt = TS;
+    updates.lastEvent = { by: currentUser.uid, text: `strike — ${reason}`.slice(0, 160), at: TS };
+    if (left <= 0) {
+        if ((me.revives || 0) < MAX_REWARDS) updates.status = 'revive';
+        else Object.assign(updates, { status: 'finished', winner: g[mp.opp].uid, endReason: 'lives' });
+    }
+
+    setSystemMessage(left > 0 ? `strike! ${reason}` : `${reason} out of lives.`, true);
+    try {
+        await mp.ref.update(updates);
+    } catch (e) {
+        console.warn('[online] strike not recorded:', e);
+        const s = mp.state;
+        if (s && s.status === 'playing' && s.turn === currentUser.uid) {
+            playerInput.disabled = false; submitBtn.disabled = false;
+        }
+    }
+    mp.submitting = false;
+}
+
+// one life off and the turn passes (unless that was your last life)
+async function mpReportOwnTimeout() {
+    const g = mp.state;
+    if (!g || g.turn !== currentUser.uid || g.status !== 'playing' || mp.reporting) return;
+    mp.reporting = true;
+    playSound(wrongSound);
+    stopVerifying();
+    playerInput.disabled = true; submitBtn.disabled = true;
+
+    const me = g[mp.me];
+    const left = (me.lives || 0) - 1;
+    const updates = {};
+    updates[`${mp.me}/lives`] = left;
+    updates.turnStartedAt = TS;
+    updates.lastEvent = { by: currentUser.uid, text: 'ran out of time', at: TS };
+    if (left <= 0) {
+        if ((me.revives || 0) < MAX_REWARDS) updates.status = 'revive';
+        else Object.assign(updates, { status: 'finished', winner: g[mp.opp].uid, endReason: 'lives' });
+    } else {
+        updates.turn = g[mp.opp].uid;
+    }
+
+    setSystemMessage(left > 0 ? `time's up! lost a life and your turn.` : `time's up! out of lives.`, true);
+    try { await mp.ref.update(updates); }
+    catch (e) { console.warn('[online] timeout not recorded:', e); }
+    finally { mp.reporting = false; }
+}
+
+// ---------- the other player went quiet ----------
+function retryIfUnchanged(stateAtCall, fn) {
+    setTimeout(() => { if (mp.state === stateAtCall && !mp.finished) fn(); }, 3000);
+}
+
+async function mpClaimTimeout() {
+    const g = mp.state;
+    if (!g || mp.finished || g.status !== 'playing' || g.turn === currentUser.uid) return;
+    const opp = g[mp.opp];
+    const left = (opp.lives || 0) - 1;
+    const updates = {};
+    updates[`${mp.opp}/lives`] = Math.max(0, left);
+    updates.turn = currentUser.uid;
+    updates.turnStartedAt = TS;
+    updates.lastEvent = { by: currentUser.uid, text: 'took the turn — you ran out of time', at: TS };
+    if (left <= 0) Object.assign(updates, { status: 'finished', winner: currentUser.uid, endReason: 'timeout' });
+
+    try { await mp.ref.update(updates); }
+    catch (e) { retryIfUnchanged(g, mpClaimTimeout); }
+}
+
+async function mpClaimAbandon() {
+    const g = mp.state;
+    if (!g || mp.finished || g.status !== 'revive' || g.turn === currentUser.uid) return;
+    try { await mp.ref.update({ status: 'finished', winner: currentUser.uid, endReason: 'abandon' }); }
+    catch (e) { retryIfUnchanged(g, mpClaimAbandon); }
+}
+
+// ---------- revive / concede ----------
+async function mpRevive() {
+    const g = mp.state;
+    if (!g || g.status !== 'revive' || g.turn !== currentUser.uid) return;
+    const me = g[mp.me];
+    const updates = {};
+    updates[`${mp.me}/lives`] = 1;
+    updates[`${mp.me}/revives`] = (me.revives || 0) + 1;
+    updates.status = 'playing';
+    updates.turnStartedAt = TS;
+    updates.lastEvent = { by: currentUser.uid, text: 'revived with one life', at: TS };
+    try {
+        await mp.ref.update(updates);
+        btnReturnMain.classList.remove('hide-element');
+        setSystemMessage('revived! your turn.', false);
+    } catch (e) {
+        console.warn('[online] revive refused:', e);
+        setSystemMessage("the revive didn't go through — the match may have ended.", true);
+    }
+}
+
+async function mpConcede(reason) {
+    const g = mp.state;
+    if (!g || mp.finished || (g.status !== 'playing' && g.status !== 'revive')) return;
+    try {
+        await mp.ref.update({ status: 'finished', winner: g[mp.opp].uid, endReason: reason });
+    } catch (e) {
+        console.warn('[online] concede failed:', e);
+    }
+}
+
+// initial mode-lock state — runs after all const definitions are initialized.
+// Firebase CP re-applies on load.
 try { applyModeLocks(totalUserCP); } catch (e) { console.warn('[engine] initial lock apply failed:', e); }
