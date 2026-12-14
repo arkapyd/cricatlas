@@ -10,7 +10,7 @@
     <meta name="theme-color" content="#f3ebda">
 
     <title>Cricket Atlas — the endless cricketer name-chain word game</title>
-    <meta name="description" content="Cricket Atlas is a free browser word game for cricket fans. Take turns naming real cricketers, each starting with the last letter of the previous name, verified live against Wikipedia and ESPNcricinfo. Beat the clock, earn Career Points, and rank up from gully cricketer to national captain.">
+    <meta name="description" content="Cricket Atlas is a free browser word game for cricket fans. Take turns naming real cricketers, each starting with the last letter of the previous name, verified live against Wikipedia and ESPNcricinfo. Play the engine or real opponents online, earn Career Points, and rank up from gully cricketer to national captain.">
     <meta name="author" content="Cricket Atlas">
     <link rel="canonical" href="https://arkapyd.github.io/cricatlas/">
 
@@ -28,13 +28,8 @@
     <script src="https://www.gstatic.com/firebasejs/10.10.0/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.10.0/firebase-database-compat.js"></script>
 
-    <!-- H5 Games Ads. In a browser this serves AdSense; inside the AdMob-registered
-         WebView wrapper (H5AdsWebViewClient + registerWebView), the SAME adBreak()
-         calls are served as AdMob ads via the two slots declared below.
-         NOTE: remove data-adbreak-test="on" for the production release. -->
+    <!-- H5 Games Ads, served by AdSense in the browser. -->
     <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-2035524382353942"
-        data-admob-interstitial-slot="ca-app-pub-2035524382353942/7450754765"
-        data-admob-rewarded-slot="ca-app-pub-2035524382353942/2293916996"
         crossorigin="anonymous"></script>
     <script>
         window.adsbygoogle = window.adsbygoogle || [];
@@ -63,7 +58,7 @@
                     <button id="google-login-btn" class="btn btn-primary btn-block">
                         <span class="btn-ico">🏏</span> Sign in with Google
                     </button>
-                    <p class="fineprint">Sign in to track  career and climb the ranks.</p>
+                    <p class="fineprint">Sign in to track your career and climb the ranks.</p>
                 </div>
 
                 <!-- Static landing content: visible to every visitor without signing in,
@@ -72,7 +67,7 @@
                     <h1 class="landing-title">What is Cricket Atlas?</h1>
                     <p>
                         Cricket Atlas is a free browser word game for cricket fans. You and an
-                        opponent — a friend online, or the built-in engine offline — take turns
+                        opponent — a real player online, or the built-in engine offline — take turns
                         naming real cricketers, each name starting with the last letter of the one
                         before it. Every player you name is checked live against Wikipedia and
                         ESPNcricinfo, so only genuine cricketers count. Get it wrong, run out the
@@ -86,7 +81,7 @@
                             <b>R</b>ohit Sharma.</li>
                         <li><b>Beat the clock.</b> A turn timer and three lives keep every match
                             fast — a wrong or unverifiable name, or running out of time, costs a life.</li>
-                        <li><b>Choose  difficulty and category.</b> Easy accepts initials; Medium
+                        <li><b>Choose your difficulty and category.</b> Easy accepts initials; Medium
                             and Hard require full first names. Restrict play to international,
                             domestic, men's, or women's cricketers as you unlock them.</li>
                         <li><b>Earn Career Points and rank up.</b> Every valid name scores CP —
@@ -99,14 +94,14 @@
                     <div class="faq">
                         <div class="faq-item">
                             <h3>Is Cricket Atlas free to play?</h3>
-                            <p>Yes. Cricket Atlas is completely free to play in  web browser on
+                            <p>Yes. Cricket Atlas is completely free to play in your web browser on
                             phone, tablet, or desktop. The game is supported by advertising.</p>
                         </div>
                         <div class="faq-item">
                             <h3>Do I need an account?</h3>
-                            <p>You sign in with  Google account so the game can save  Career
+                            <p>You sign in with your Google account so the game can save your Career
                             Points and rank between sessions, and so you can play ranked or private
-                            online matches.  sign-in is only used for these features — see the
+                            online matches. Your sign-in is only used for these features — see the
                             <a href="./privacy.html">privacy policy</a> for details.</p>
                         </div>
                         <div class="faq-item">
@@ -117,22 +112,28 @@
                             across spellings, initials, and alternate names.</p>
                         </div>
                         <div class="faq-item">
+                            <h3>Can I play against other people?</h3>
+                            <p>Yes. Ranked matches pair you with whoever else is looking for a game
+                            and count toward your career. Private rooms give you a 4-digit code to
+                            send a friend, and are just for fun.</p>
+                        </div>
+                        <div class="faq-item">
                             <h3>Can I play against the computer?</h3>
                             <p>Yes. The offline mode pits you against a built-in engine that plays
                             real cricketers on its own shot clock, so you can practise or play solo
-                            any time. Online multiplayer against other people is coming soon.</p>
+                            any time.</p>
                         </div>
                         <div class="faq-item">
                             <h3>What are Career Points and ranks?</h3>
                             <p>Career Points (CP) are scored for every valid cricketer you name, with
-                            historic players worth more. As  CP grows you climb a 21-rank career
+                            historic players worth more. As your CP grows you climb a 21-rank career
                             ladder — from gully cricketer to national team captain — and unlock
                             special categories such as international-only and women's-only play.</p>
                         </div>
                         <div class="faq-item">
                             <h3>Does it work on mobile?</h3>
                             <p>Yes. Cricket Atlas runs in any modern mobile browser and can be
-                            installed to  home screen to play like an app, including offline
+                            installed to your home screen to play like an app, including offline
                             against the engine.</p>
                         </div>
                     </div>
@@ -184,7 +185,7 @@
                         <span class="btn-play-ico">🌐</span>
                         <span class="btn-play-text">
                             <span class="btn-play-title">Play online</span>
-                            <span class="btn-play-sub">coming soon</span>
+                            <span class="btn-play-sub">vs real players</span>
                         </span>
                     </button>
 
@@ -203,6 +204,7 @@
                                     <li><b>Chain the names.</b> Type a cricketer whose name starts with the last letter of the previous one.</li>
                                     <li><b>Beat the clock.</b> 60 seconds a turn, 3 lives. A timeout or an invalid name costs a life.</li>
                                     <li><b>Earn CP.</b> Valid names score Career Points — older players (pre-2000, pre-1980) are worth more.</li>
+                                    <li><b>Play online.</b> Ranked matches earn CP like solo games. Private rooms use a 4-digit code and are just for fun.</li>
                                     <li><b>Rank up.</b> Enough CP promotes you from gully cricketer all the way to national captain.</li>
                                 </ul>
                                 <div class="advisory">
@@ -258,9 +260,6 @@
                     </div>
                 </div>
             </div>
-
-            <!-- hidden stub: app.js binds a listener to this id (was the old setup screen's back button) -->
-            <button id="back-to-main-btn" class="hide-element" aria-hidden="true"></button>
         </div>
 
         <!-- ===================== LOBBY ===================== -->
@@ -271,7 +270,6 @@
                 </div>
                 <div class="app-bar-user">
                     <span id="lobby-player-name" class="user-name">player</span>
-                    <button id="leave-game-btn" class="icon-text-btn danger hide-element">Leave</button>
                 </div>
             </div>
 
@@ -279,7 +277,7 @@
                 <div class="lobby-card">
                     <div class="lobby-eyebrow">Ranked</div>
                     <h2 class="lobby-title">Find an opponent</h2>
-                    <p class="lobby-desc">Easy · General. Initials allowed, 60 seconds a turn.</p>
+                    <p class="lobby-desc">Easy · General. Initials allowed, 60 seconds a turn. Every valid name earns CP.</p>
                     <button id="find-match-btn" class="btn btn-primary btn-block">Find match</button>
                     <div id="lobby-status" class="status-line"></div>
                 </div>
@@ -287,6 +285,7 @@
                 <div class="or-divider"><span>or play a friend</span></div>
 
                 <div class="private-card">
+                    <p id="private-desc" class="lobby-desc">Plays your Settings: Easy · General. No CP — just bragging rights.</p>
                     <button id="btn-create-private" class="btn btn-ghost btn-block">Create private room</button>
                     <div id="private-code-display" class="code-badge hide-element"></div>
                     <div class="join-row">
@@ -302,7 +301,7 @@
             <div class="game-top">
                 <div class="side opp">
                     <span class="side-name" id="opponent-name">CPU</span>
-                    <span class="lives" id="opponent-lives" style="display:none;">♥♥♥</span>
+                    <span class="lives hide-element" id="opponent-lives">♥♥♥</span>
                 </div>
                 <div class="vs">
                     <span class="vs-mark">VS</span>
@@ -378,7 +377,7 @@
     <div id="delete-confirm-modal" class="modal-overlay hide-element">
         <div class="modal-box">
             <h3 class="modal-title">Delete account?</h3>
-            <p class="modal-text">This permanently deletes your account and every bit of career progress — CP, rank and unlocked categories. It can't be undone, and you'll be signed out.</p>
+            <p class="modal-text">This permanently deletes your account, your career progress — CP, rank and unlocked categories — and the online matches you played. It can't be undone, and you'll be signed out.</p>
             <div class="modal-row">
                 <button id="delete-no-btn" class="btn btn-ghost">Cancel</button>
                 <button id="delete-yes-btn" class="btn btn-danger">Delete</button>
@@ -396,11 +395,11 @@
         </div>
     </div>
 
-    <!-- forfeit confirm modal -->
+    <!-- forfeit (online) confirm modal -->
     <div id="leave-confirm-modal" class="modal-overlay hide-element">
         <div class="modal-box">
             <h3 class="modal-title">Forfeit match?</h3>
-            <p class="modal-text">Leaving now loses every point and all CP from this chain.</p>
+            <p class="modal-text">Leaving now hands your opponent the win. CP you've already earned stays on your career.</p>
             <div class="modal-row">
                 <button id="leave-no-btn" class="btn btn-ghost">Cancel</button>
                 <button id="leave-yes-btn" class="btn btn-danger">Forfeit</button>
