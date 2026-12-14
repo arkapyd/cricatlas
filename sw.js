@@ -1,4 +1,6 @@
-const CACHE_NAME = 'atlas-cache-v4';
+// Bump CACHE_NAME every time you deploy changed files. It's the only thing that
+// makes a returning visitor's browser reinstall this worker and refetch ASSETS.
+const CACHE_NAME = 'atlas-cache-v6';
 const ASSETS = [
     './',
     './index.html',
@@ -6,6 +8,11 @@ const ASSETS = [
     './app.js',
     './manifest.json',
     './cricket_atlas.json',
+    './privacy.html',
+    './delete-account.html',
+    './icon-192.png',
+    './icon-512.png',
+    './apple-touch-icon.png',
     './audio/ui_click.mp3',
     './audio/bat_hit.mp3',
     './audio/crowd_groan.mp3',
@@ -13,7 +20,6 @@ const ASSETS = [
     'https://www.gstatic.com/firebasejs/10.10.0/firebase-app-compat.js',
     'https://www.gstatic.com/firebasejs/10.10.0/firebase-auth-compat.js',
     'https://www.gstatic.com/firebasejs/10.10.0/firebase-database-compat.js'
-    // add your icon paths here if you have them, e.g., './icon-192.png'
 ];
 
 self.addEventListener('install', event => {
@@ -38,12 +44,13 @@ self.addEventListener('activate', event => {
     self.clients.claim();
 });
 
+// cache-first for the app shell; everything else (Firebase, Wikipedia lookups,
+// ads) goes straight to the network. Non-GET requests are never intercepted.
 self.addEventListener('fetch', event => {
+    if (event.request.method !== 'GET') return;
     event.respondWith(
-        caches.match(event.request).then(response => {
-            return response || fetch(event.request).catch(() => {
-                // optional: fallback logic if offline and not cached
-            });
-        })
+        caches.match(event.request).then(response =>
+            response || fetch(event.request).catch(() => Response.error())
+        )
     );
 });
