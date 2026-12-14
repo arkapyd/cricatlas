@@ -105,6 +105,7 @@
     <ul>
         <li>Your Cricket Atlas account, created when you signed in with Google.</li>
         <li>Your Career Points, rank and unlocked categories.</li>
+        <li>Every online match you played, for both players. A match still in progress is forfeited first.</li>
         <li>Any saved game in progress on this device.</li>
     </ul>
 
@@ -124,14 +125,14 @@
             <div class="who">Signed in as <span id="email"></span></div>
             <label class="check">
                 <input type="checkbox" id="ack">
-                <span>I understand my account and all career progress will be permanently deleted.</span>
+                <span>I understand my account, career progress and match history will be permanently deleted.</span>
             </label>
             <button id="delete" class="btn" disabled>Delete my account</button>
             <button id="signout" class="btn ghost" style="margin-top:10px;">Sign out instead</button>
         </div>
 
         <div id="done" class="hide">
-            <p class="status ok">Your account and career data have been deleted.</p>
+            <p class="status ok">Your account, career data and match history have been deleted.</p>
             <p>You can start again any time by signing in at <a href="./">Cricket Atlas</a>.</p>
         </div>
 
@@ -186,6 +187,29 @@ $('signout').addEventListener('click', () => { setStatus(''); auth.signOut(); })
 
 $('ack').addEventListener('change', e => { $('delete').disabled = !e.target.checked; });
 
+// every online match this account played: forfeit any left open, then delete
+async function removeMatchRecords(uid) {
+    let ids = [];
+    try {
+        const snap = await db.ref('users/' + uid + '/games').once('value');
+        ids = Object.keys(snap.val() || {});
+    } catch (e) { return; }
+
+    await Promise.all(ids.map(async id => {
+        const ref = db.ref('games/' + id);
+        try {
+            const snap = await ref.once('value');
+            const g = snap.val();
+            if (!g) return;
+            if ((g.status === 'playing' || g.status === 'revive') && g.p1 && g.p2) {
+                const opp = g.p1.uid === uid ? g.p2.uid : g.p1.uid;
+                await ref.update({ status: 'finished', winner: opp, endReason: 'forfeit' });
+            }
+            await ref.remove();
+        } catch (e) { /* already gone, or not removable */ }
+    }));
+}
+
 $('delete').addEventListener('click', async () => {
     const user = auth.currentUser;
     if (!user) { setStatus('Sign in first.', 'err'); return; }
@@ -194,6 +218,7 @@ $('delete').addEventListener('click', async () => {
     setStatus('Deleting…');
 
     try {
+        await removeMatchRecords(user.uid);
         await db.ref('users/' + user.uid).remove();
         try {
             await user.delete();
